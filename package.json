@@ -1,0 +1,18 @@
+{
+  "name": "retro-app",
+  "version": "1.0.0",
+  "description": "Aplikacja do prowadzenia retrospektyw w pokojach, w czasie rzeczywistym",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.22.3",
+    "ws": "^8.23.2"
+  }
+}

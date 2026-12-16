@@ -1,0 +1,381 @@
+'use strict';
+
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const PORT = process.env.PORT || 3000;
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'rooms.json');
+
+const BOARD = { w: 2600, h: 1500 };
+const NOTE = { w: 200, h: 150 };
+const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
+const LIMITS = { name: 40, roomName: 80, text: 1000, zones: 12, cardsPerRoom: 1500, actionsPerRoom: 300 };
+const PHASES = ['write', 'reveal', 'vote', 'discuss'];
+const ROOM_TTL_MS = 1000 * 60 * 60 * 24 * 90; // rooms untouched for 90 days are removed
+
+const TEMPLATES = {
+  'dobrze-poprawa-pomysly': [['Co poszło dobrze', '#1a7f37'], ['Co możemy poprawić', '#e4002b'], ['Pomysły', '#1f5fbf']],
+  'start-stop-continue': [['Start', '#1a7f37'], ['Stop', '#e4002b'], ['Continue', '#1f5fbf']],
+  'mad-sad-glad': [['Mad', '#e4002b'], ['Sad', '#6d3fc0'], ['Glad', '#1a7f37']],
+  '4l': [['Liked', '#1a7f37'], ['Learned', '#1f5fbf'], ['Lacked', '#e4002b'], ['Longed for', '#b26b00']],
+  pusty: [],
+};
+
+// ---------- helpers ----------
+const newId = (bytes = 6) => crypto.randomBytes(bytes).toString('base64url');
+const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const isId = (v) => typeof v === 'string' && /^[\w-]{4,40}$/.test(v);
+const hex = (c, d) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
+
+function zoneLayout(list) {
+  const n = list.length;
+  if (!n) return [];
+  const gap = 50, x0 = 60, y0 = 170;
+  const w = Math.floor((BOARD.w - x0 * 2 - gap * (n - 1)) / n);
+  return list.map(([title, color], i) => ({ id: newId(4), title, color, x: x0 + i * (w + gap), y: y0, w, h: BOARD.h - y0 - 60 }));
+}
+
+function cleanZone(z) {
+  if (!z || typeof z !== 'object') return null;
+  const title = clean(z.title, 60);
+  if (!title) return null;
+  const x = Math.round(clamp(num(z.x, 60), 0, BOARD.w - 240));
+  const y = Math.round(clamp(num(z.y, 170), 0, BOARD.h - 200));
+  return {
+    id: isId(z.id) ? z.id : newId(4),
+    title,
+    color: hex(z.color, '#111111'),
+    x, y,
+    w: Math.round(clamp(num(z.w, 600), 240, BOARD.w - x)),
+    h: Math.round(clamp(num(z.h, 600), 200, BOARD.h - y)),
+  };
+}
+
+// ---------- persistence ----------
+/** @type {Map<string, any>} */
+const rooms = new Map();
+
+function loadRooms() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    for (const room of raw) rooms.set(room.id, room);
+    console.log(`Wczytano ${rooms.size} pokoi z ${DATA_FILE}`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.error('Nie udało się wczytać danych:', e.message);
+  }
+}
+
+let saveTimer = null;
+function scheduleSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+      const tmp = DATA_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify([...rooms.values()]));
+      fs.renameSync(tmp, DATA_FILE);
+    } catch (e) {
+      console.error('Nie udało się zapisać danych:', e.message);
+    }
+  }, 1000);
+}
+
+function createRoom({ name, template, votesPerUser }) {
+  const room = {
+    id: newId(6),
+    name: clean(name, LIMITS.roomName) || 'Retrospektywa',
+    ownerToken: newId(18),
+    createdAt: Date.now(),
+    touchedAt: Date.now(),
+    phase: 'write',
+    votesPerUser: clamp(parseInt(votesPerUser, 10) || 5, 1, 20),
+    timerEndsAt: null,
+    zones: zoneLayout(TEMPLATES[template] || TEMPLATES['dobrze-poprawa-pomysly']),
+    cards: [],
+    actions: [],
+  };
+  rooms.set(room.id, room);
+  scheduleSave();
+  return room;
+}
+
+// ---------- http ----------
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '20kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.get('/healthz', (_req, res) => res.send('ok'));
+
+app.post('/api/rooms', (req, res) => {
+  const room = createRoom(req.body || {});
+  res.json({ id: room.id, ownerToken: room.ownerToken });
+});
+
+app.get('/api/rooms/:id', (req, res) => {
+  const room = rooms.get(req.params.id);
+  if (!room) return res.status(404).json({ error: 'Pokój nie istnieje' });
+  res.json({ id: room.id, name: room.name, phase: room.phase });
+});
+
+app.get('/r/:id', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'room.html')));
+
+const server = http.createServer(app);
+
+// ---------- websocket ----------
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+/** roomId -> Set<ws> */
+const sockets = new Map();
+
+function participants(roomId) {
+  const byUser = new Map();
+  for (const ws of sockets.get(roomId) || []) {
+    if (!byUser.has(ws.userId)) byUser.set(ws.userId, { id: ws.userId, name: ws.userName, isOwner: ws.isOwner });
+  }
+  return [...byUser.values()];
+}
+
+/** What one user may see: other people's notes are face down while writing, vote totals only in discussion. */
+function viewFor(room, ws) {
+  const me = ws.userId;
+  const hide = room.phase === 'write';
+  const showTotals = room.phase === 'discuss';
+  const cards = room.cards.map((c) => {
+    const mine = c.authorId === me;
+    const hidden = hide && !mine;
+    return {
+      id: c.id,
+      x: c.x, y: c.y, z: c.z,
+      color: c.color,
+      text: hidden ? null : c.text,
+      authorName: hidden ? null : c.authorName,
+      mine,
+      myVotes: c.votes[me] || 0,
+      votes: showTotals ? Object.values(c.votes).reduce((a, b) => a + b, 0) : null,
+      createdAt: c.createdAt,
+    };
+  });
+  return {
+    id: room.id,
+    name: room.name,
+    phase: room.phase,
+    votesPerUser: room.votesPerUser,
+    votesUsed: room.cards.reduce((a, c) => a + (c.votes[me] || 0), 0),
+    timerEndsAt: room.timerEndsAt,
+    serverNow: Date.now(),
+    zones: room.zones,
+    cards,
+    actions: room.actions,
+    isOwner: ws.isOwner,
+    me: { id: me, name: ws.userName },
+    participants: participants(room.id),
+  };
+}
+
+function broadcast(roomId) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  for (const ws of sockets.get(roomId) || []) {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'state', state: viewFor(room, ws) }));
+  }
+}
+
+function relay(roomId, from, payload) {
+  const msg = JSON.stringify(payload);
+  for (const ws of sockets.get(roomId) || []) {
+    if (ws !== from && ws.readyState === ws.OPEN) ws.send(msg);
+  }
+}
+
+const sendError = (ws, message) => ws.send(JSON.stringify({ type: 'error', message }));
+const findCard = (room, id) => room.cards.find((c) => c.id === id);
+const canEdit = (ws, card) => card.authorId === ws.userId || ws.isOwner;
+
+const handlers = {
+  addCard(room, ws, m) {
+    if (room.cards.length >= LIMITS.cardsPerRoom) return sendError(ws, 'Osiągnięto limit karteczek w pokoju');
+    const id = isId(m.cardId) && !findCard(room, m.cardId) ? m.cardId : newId(6);
+    room.cards.push({
+      id,
+      x: Math.round(clamp(num(m.x, 100), 0, BOARD.w - NOTE.w)),
+      y: Math.round(clamp(num(m.y, 100), 0, BOARD.h - NOTE.h)),
+      z: Date.now(),
+      color: COLORS.includes(m.color) ? m.color : COLORS[0],
+      text: clean(m.text, LIMITS.text),
+      authorId: ws.userId,
+      authorName: ws.userName,
+      votes: {},
+      createdAt: Date.now(),
+    });
+  },
+  updateCard(room, ws, m) {
+    const card = findCard(room, m.cardId);
+    if (!card) return;
+    const moving = m.x !== undefined || m.y !== undefined;
+    const editing = m.text !== undefined || m.color !== undefined;
+    if (moving) {
+      if (room.phase === 'write' && card.authorId !== ws.userId) return sendError(ws, 'Do odkrycia możesz przesuwać tylko swoje karteczki');
+      card.x = Math.round(clamp(num(m.x, card.x), 0, BOARD.w - NOTE.w));
+      card.y = Math.round(clamp(num(m.y, card.y), 0, BOARD.h - NOTE.h));
+      card.z = Date.now();
+    }
+    if (editing) {
+      if (!canEdit(ws, card)) return sendError(ws, 'Możesz zmieniać tylko swoje karteczki');
+      if (typeof m.text === 'string') card.text = clean(m.text, LIMITS.text);
+      if (COLORS.includes(m.color)) card.color = m.color;
+    }
+  },
+  deleteCard(room, ws, m) {
+    const card = findCard(room, m.cardId);
+    if (!card) return;
+    if (!canEdit(ws, card)) return sendError(ws, 'Możesz usuwać tylko swoje karteczki');
+    room.cards = room.cards.filter((c) => c !== card);
+  },
+  vote(room, ws, m) {
+    if (room.phase !== 'vote') return sendError(ws, 'Głosowanie nie jest teraz aktywne');
+    const card = findCard(room, m.cardId);
+    if (!card) return;
+    const used = room.cards.reduce((a, c) => a + (c.votes[ws.userId] || 0), 0);
+    const current = card.votes[ws.userId] || 0;
+    if (m.delta === 1) {
+      if (used >= room.votesPerUser) return sendError(ws, 'Wykorzystałeś(-aś) wszystkie głosy');
+      card.votes[ws.userId] = current + 1;
+    } else if (m.delta === -1 && current > 0) {
+      if (current === 1) delete card.votes[ws.userId];
+      else card.votes[ws.userId] = current - 1;
+    }
+  },
+  addAction(room, ws, m) {
+    const text = clean(m.text, 500);
+    if (!text) return;
+    if (room.actions.length >= LIMITS.actionsPerRoom) return sendError(ws, 'Osiągnięto limit akcji');
+    room.actions.push({ id: newId(6), text, assignee: clean(m.assignee, LIMITS.name), done: false, createdAt: Date.now() });
+  },
+  updateAction(room, ws, m) {
+    const a = room.actions.find((x) => x.id === m.actionId);
+    if (!a) return;
+    if (typeof m.done === 'boolean') a.done = m.done;
+    if (clean(m.text, 500)) a.text = clean(m.text, 500);
+    if (typeof m.assignee === 'string') a.assignee = clean(m.assignee, LIMITS.name);
+  },
+  deleteAction(room, ws, m) {
+    room.actions = room.actions.filter((x) => x.id !== m.actionId);
+  },
+  // ----- facilitator only -----
+  setPhase(room, ws, m) {
+    if (PHASES.includes(m.phase)) room.phase = m.phase;
+  },
+  startTimer(room, ws, m) {
+    room.timerEndsAt = Date.now() + clamp(parseInt(m.seconds, 10) || 0, 10, 3600) * 1000;
+  },
+  stopTimer(room) {
+    room.timerEndsAt = null;
+  },
+  setZones(room, ws, m) {
+    if (!Array.isArray(m.zones)) return;
+    room.zones = m.zones.slice(0, LIMITS.zones).map(cleanZone).filter(Boolean);
+  },
+  deleteRoom(room) {
+    rooms.delete(room.id);
+    for (const s of sockets.get(room.id) || []) {
+      if (s.readyState === s.OPEN) s.send(JSON.stringify({ type: 'deleted' }));
+    }
+  },
+};
+const OWNER_ONLY = new Set(['setPhase', 'startTimer', 'stopTimer', 'setZones', 'deleteRoom']);
+
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.connId = newId(4);
+  ws.on('pong', () => (ws.isAlive = true));
+
+  ws.on('message', (raw) => {
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!m || typeof m.type !== 'string') return;
+
+    if (m.type === 'join') {
+      const room = rooms.get(m.roomId);
+      if (!room) return sendError(ws, 'Pokój nie istnieje');
+      const name = clean(m.name, LIMITS.name);
+      if (!name) return sendError(ws, 'Podaj imię');
+      if (ws.roomId) sockets.get(ws.roomId)?.delete(ws);
+      ws.roomId = room.id;
+      ws.userId = isId(m.userId) ? m.userId : newId(9);
+      ws.userName = name;
+      ws.isOwner = typeof m.ownerToken === 'string' && m.ownerToken === room.ownerToken;
+      if (!sockets.has(room.id)) sockets.set(room.id, new Set());
+      sockets.get(room.id).add(ws);
+      for (const c of room.cards) if (c.authorId === ws.userId) c.authorName = name;
+      room.touchedAt = Date.now();
+      scheduleSave();
+      return broadcast(room.id);
+    }
+
+    const room = ws.roomId && rooms.get(ws.roomId);
+    if (!room) return sendError(ws, 'Najpierw dołącz do pokoju');
+
+    // live cursor and drag position: passed on, never stored
+    if (m.type === 'presence') {
+      const pt = (p) => (p && typeof p === 'object' ? { x: Math.round(num(p.x, 0)), y: Math.round(num(p.y, 0)) } : null);
+      const drag = m.drag && isId(m.drag.id) ? { id: m.drag.id, ...pt(m.drag) } : null;
+      return relay(room.id, ws, { type: 'presence', connId: ws.connId, userId: ws.userId, name: ws.userName, cur: pt(m.cur), drag });
+    }
+
+    const handler = Object.prototype.hasOwnProperty.call(handlers, m.type) && handlers[m.type];
+    if (!handler) return;
+    if (OWNER_ONLY.has(m.type) && !ws.isOwner) return sendError(ws, 'Tylko prowadzący może to zrobić');
+    handler(room, ws, m);
+    room.touchedAt = Date.now();
+    scheduleSave();
+    broadcast(room.id);
+  });
+
+  ws.on('close', () => {
+    if (!ws.roomId) return;
+    const set = sockets.get(ws.roomId);
+    set?.delete(ws);
+    if (set && set.size === 0) sockets.delete(ws.roomId);
+    relay(ws.roomId, ws, { type: 'presence', connId: ws.connId, gone: true });
+    broadcast(ws.roomId);
+  });
+});
+
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30000).unref();
+
+const cleanup = setInterval(() => {
+  const cutoff = Date.now() - ROOM_TTL_MS;
+  for (const [id, r] of rooms) if ((r.touchedAt || r.createdAt) < cutoff && !sockets.has(id)) rooms.delete(id);
+  scheduleSave();
+}, 1000 * 60 * 60).unref();
+wss.on('close', () => {
+  clearInterval(heartbeat);
+  clearInterval(cleanup);
+});
+
+loadRooms();
+if (require.main === module) {
+  server.listen(PORT, () => console.log(`Retro działa na http://localhost:${PORT}`));
+}
+
+module.exports = { server, rooms };

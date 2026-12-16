@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retro</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="mast"><div class="bar"><a class="brand" href="/" style="text-decoration:none">Retro<b>.</b></a></div></header>
+<main>
+  <section class="wrap hero">
+    <div>
+      <h1>Retrospektywa na wspólnej tablicy</h1>
+      <p>Każdy zespół ma swój pokój. Przyklejacie karteczki gdziekolwiek na tablicy, przesuwacie je i grupujecie, a prowadzący decyduje, kiedy wszystko odkryć. Bez zakładania kont, wystarczy imię.</p>
+      <div class="demo" aria-hidden="true">
+        <i style="left:24px;top:28px;background:#ffe066;transform:rotate(-2deg)">Demo poszło gładko<small>Anna</small></i>
+        <i style="left:168px;top:60px;background:#ffb3c7;transform:rotate(1.5deg)">Za długie code review<small>Bartek</small></i>
+        <i style="left:312px;top:22px;background:#a8d8ff;transform:rotate(-1deg)">Pair programming w piątki<small>Ola</small></i>
+        <i style="left:96px;top:120px;background:#b9f0a8;transform:rotate(2deg)">Nowe środowisko testowe<small>Kuba</small></i>
+      </div>
+      <p class="muted" style="font-size:13px;margin-top:6px">Przykładowe karteczki.</p>
+    </div>
+    <form class="panel" id="create-form">
+      <h2>Nowy pokój</h2>
+      <label>Nazwa retrospektywy<input name="name" maxlength="80" placeholder="np. Sprint 42" required></label>
+      <label>Sekcje na tablicy
+        <select name="template">
+          <option value="dobrze-poprawa-pomysly">Poszło dobrze / Do poprawy / Pomysły</option>
+          <option value="start-stop-continue">Start / Stop / Continue</option>
+          <option value="mad-sad-glad">Mad / Sad / Glad</option>
+          <option value="4l">4L: Liked / Learned / Lacked / Longed for</option>
+          <option value="pusty">Pusta tablica, bez sekcji</option>
+        </select>
+      </label>
+      <label>Głosy na osobę<input name="votesPerUser" type="number" min="1" max="20" value="5"></label>
+      <button class="btn red" type="submit">Utwórz pokój</button>
+    </form>
+  </section>
+  <section class="wrap rooms">
+    <h2>Dołącz do pokoju</h2>
+    <form id="join-form" class="join">
+      <input name="code" placeholder="Wklej link do pokoju albo jego kod" required aria-label="Link lub kod pokoju">
+      <button class="btn" type="submit">Dołącz</button>
+    </form>
+    <p class="error" id="join-error" hidden></p>
+    <div id="recent" hidden>
+      <h2 style="margin-top:36px">Twoje ostatnie pokoje</h2>
+      <div id="room-list"></div>
+    </div>
+  </section>
+</main>
+<script src="/home.js"></script>
+</body>
+</html>

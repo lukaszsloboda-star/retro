@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retro</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="inroom">
+<header class="mast"><div class="bar">
+  <a class="brand" href="/" style="text-decoration:none">Retro<b>.</b></a>
+  <div class="rtitle"><h1 id="rname">…</h1><span class="fac" id="fac" hidden>Prowadzący</span></div>
+  <div class="tools">
+    <div class="timer" id="timer" hidden></div>
+    <div class="people" id="people"></div>
+    <button class="btn sm red" id="share-btn" type="button">Kopiuj link do pokoju</button>
+    <button class="btn sm" id="side-btn" type="button">Akcje</button>
+    <button class="btn sm" id="copy-btn" type="button">Kopiuj podsumowanie</button>
+    <button class="btn sm" id="rename-btn" type="button">Zmień imię</button>
+  </div>
+</div></header>
+
+<main id="room">
+  <section class="phasebar"><div class="bar">
+    <ol class="phases" id="phases"></ol>
+    <p class="hint muted" id="hint"></p>
+    <span class="votes" id="votes" hidden></span>
+    <div class="ctrl" id="ctrl" hidden>
+      <button class="btn sm" data-t="180" type="button">3 min</button>
+      <button class="btn sm" data-t="300" type="button">5 min</button>
+      <button class="btn sm" data-t="600" type="button">10 min</button>
+      <button class="btn sm" id="t-stop" type="button">Stop</button>
+      <button class="btn sm" id="del-room" type="button">Usuń pokój</button>
+      <button class="btn sm red" id="next" type="button"></button>
+    </div>
+  </div></section>
+  <div class="work" id="work">
+    <div class="boardwrap">
+      <div class="toolbar">
+        <button class="btn sm red" id="add-note" type="button">+ Karteczka</button>
+        <span id="swatches" style="display:flex;gap:4px"></span>
+        <span class="sep" id="zsep" hidden></span>
+        <button class="btn sm" id="add-zone" type="button" hidden>+ Sekcja</button>
+      </div>
+      <div class="viewport" id="vp"><div class="sizer" id="sizer"><div class="stage" id="stage">
+        <div id="zones"></div><div id="notes"></div><div id="cursors"></div>
+      </div></div></div>
+      <div class="zoom">
+        <button class="ib" id="z-out" type="button" aria-label="Pomniejsz">−</button>
+        <span id="z-val">100%</span>
+        <button class="ib" id="z-in" type="button" aria-label="Powiększ">+</button>
+        <button class="ib" id="z-fit" type="button" aria-label="Dopasuj do ekranu" title="Dopasuj">⤢</button>
+      </div>
+    </div>
+    <aside class="side" id="side">
+      <section id="rank-box" hidden>
+        <h2>Najwięcej głosów</h2>
+        <ol class="rank" id="rank"></ol>
+      </section>
+      <section>
+        <h2>Akcje do podjęcia</h2>
+        <form class="aform" id="aform">
+          <input id="a-text" maxlength="500" placeholder="Co zrobimy?" required>
+          <input id="a-who" maxlength="40" placeholder="Kto? (opcjonalnie)">
+          <button class="btn sm red" type="submit">Dodaj akcję</button>
+        </form>
+        <ul class="alist" id="alist"></ul>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<div class="notfound" id="notfound" hidden>
+  <h2>Ten pokój nie istnieje albo został usunięty</h2>
+  <a class="btn red" href="/" style="display:inline-grid;place-items:center;text-decoration:none">Utwórz nowy pokój</a>
+</div>
+
+<dialog id="name-dlg"><form id="name-form">
+  <h2>Jak masz na imię?</h2>
+  <p class="muted" id="name-room"></p>
+  <label>Imię<input id="name-in" maxlength="40" required autocomplete="given-name"></label>
+  <div class="dbtn"><button class="btn red" type="submit">Wejdź do pokoju</button></div>
+</form></dialog>
+
+<dialog id="edit-dlg"><form id="edit-form">
+  <h2 id="edit-h">Edytuj</h2>
+  <textarea id="edit-in" rows="5" maxlength="1000"></textarea>
+  <div class="dbtn"><button class="btn" type="button" id="edit-no">Anuluj</button><button class="btn red" type="submit">Zapisz</button></div>
+</form></dialog>
+
+<dialog id="ask-dlg"><form id="ask-form">
+  <h2 id="ask-h"></h2>
+  <div class="dbtn"><button class="btn" type="button" id="ask-no">Anuluj</button><button class="btn red" type="submit">Tak, usuń</button></div>
+</form></dialog>
+
+<div class="toast" id="toast" hidden></div>
+<div class="conn" id="conn" hidden>Łączenie z serwerem…</div>
+<script src="/room.js"></script>
+</body>
+</html>
