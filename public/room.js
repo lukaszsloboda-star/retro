@@ -8,7 +8,7 @@ const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'
 const COLOR_NAMES = ['żółty', 'różowy', 'zielony', 'niebieski', 'pomarańczowy', 'fioletowy'];
 const ZONE_COLORS = ['#1a7f37', '#e4002b', '#1f5fbf', '#b26b00', '#6d3fc0'];
 const PHASES = [
-  { id: 'write', label: 'Pisanie', hint: 'Kliknij dwa razy w tablicę albo „+ Karteczka”. Karteczki innych są zakryte do odkrycia.' },
+  { id: 'write', label: 'Pisanie', hint: 'Kliknij dwa razy w tablicę albo „+ Karteczka”. Obrazek wklejasz Cmd + V albo przeciągasz plik. Cudze karteczki są zakryte do odkrycia.' },
   { id: 'reveal', label: 'Odkrycie', hint: 'Wszystko widać, razem z autorami. Przeciągajcie karteczki, żeby pogrupować tematy.' },
   { id: 'vote', label: 'Głosowanie', hint: 'Głosuj przyciskami + i − na karteczkach. Wyniki zobaczycie w dyskusji.' },
   { id: 'discuss', label: 'Dyskusja', hint: 'Ranking tematów po prawej. Zapisujcie akcje.' },
@@ -303,6 +303,7 @@ $('#add-zone').onclick = async () => {
 const noteEls = new Map();
 let dragging = null;
 const findCard = (id) => state.cards.find((c) => c.id === id);
+const sizeOf = (c) => (c.kind === 'image' ? { w: num(c.w, 320), h: num(c.h, 240) } : { w: NOTE_W, h: NOTE_H });
 const canEdit = (c) => c.mine || isFac();
 const canMove = (c) => (phase() === 'write' ? c.mine : true);
 
@@ -325,15 +326,24 @@ function renderNotes() {
       n.style.left = num(pd?.x, c.x) + 'px'; n.style.top = num(pd?.y, c.y) + 'px';
     }
     n.style.setProperty('--nc', hex(c.color, COLORS[0]));
+    const isImg = c.kind === 'image';
+    n.classList.toggle('image', isImg);
+    n.classList.toggle('hid', hidden);
+    if (isImg) { const sz = sizeOf(c); n.style.width = sz.w + 'px'; n.style.height = sz.h + 'px'; }
+    else { n.style.width = ''; n.style.height = ''; }
     n.style.zIndex = String(i + 1 + (selected === c.id ? 10000 : 0));
     n.classList.toggle('mov', canMove(c));
     n.classList.toggle('sel', selected === c.id && !hidden);
     if (editing === c.id && n.querySelector('textarea')) return; // keep the field being typed in
     const kids = [];
-    if (hidden) {
+    if (hidden && isImg) {
+      kids.push(el('div', { class: 'lock' }, 'Zakryty obrazek'));
+    } else if (hidden) {
       kids.push(el('div', { class: 'bars' }, el('i', { style: 'width:90%' }), el('i', { style: 'width:70%' }), el('i', { style: 'width:40%' })), el('div', { class: 'lock' }, 'Zakryta do odkrycia'));
     } else {
-      if (editing === c.id) {
+      if (isImg) {
+        kids.push(c.imgUrl ? el('img', { src: c.imgUrl, alt: 'Obrazek dodany przez ' + (c.mine ? 'Ciebie' : clip(c.authorName, 40) || 'kogoś'), draggable: 'false' }) : el('div', { class: 'lock' }, 'Wysyłanie…'));
+      } else if (editing === c.id) {
         const ta = el('textarea', { maxlength: 1000, 'aria-label': 'Treść karteczki', placeholder: 'Napisz coś…' });
         ta.value = c.text || '';
         ta.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -356,11 +366,12 @@ function renderNotes() {
       }
       if (canEdit(c)) {
         kids.push(el('div', { class: 'nt' },
-          ...COLORS.map((col, k) => el('button', { class: 'sw' + (col === c.color ? ' on' : ''), type: 'button', style: `background:${col}`, 'aria-label': 'Kolor ' + COLOR_NAMES[k], onclick: () => updateCard(c.id, { color: col }) })),
-          el('button', { class: 'ib', type: 'button', 'aria-label': 'Edytuj', title: 'Edytuj', onclick: () => { editing = c.id; renderNotes(); } }, '✎'),
+          ...(isImg ? [] : COLORS.map((col, k) => el('button', { class: 'sw' + (col === c.color ? ' on' : ''), type: 'button', style: `background:${col}`, 'aria-label': 'Kolor ' + COLOR_NAMES[k], onclick: () => updateCard(c.id, { color: col }) }))),
+          isImg ? null : el('button', { class: 'ib', type: 'button', 'aria-label': 'Edytuj', title: 'Edytuj', onclick: () => { editing = c.id; renderNotes(); } }, '✎'),
           el('button', { class: 'ib', type: 'button', 'aria-label': 'Usuń', title: 'Usuń', onclick: async () => { if (await ask('Usunąć tę karteczkę?')) deleteCard(c.id); } }, '✕')));
       }
     }
+    if (isImg && !hidden && canEdit(c)) kids.push(resizeHandle(c));
     n.replaceChildren(...kids);
     n.querySelectorAll('button').forEach((b) => b.addEventListener('pointerdown', (e) => e.stopPropagation()));
   });
@@ -379,7 +390,8 @@ function bindNote(n) {
   n.addEventListener('pointermove', (e) => {
     if (!dragging || dragging.id !== n.dataset.id) return;
     const p = toBoard(e);
-    const x = Math.round(clamp(p.x - dragging.ox, 0, BOARD.w - NOTE_W)), y = Math.round(clamp(p.y - dragging.oy, 0, BOARD.h - NOTE_H));
+    const sz = sizeOf(findCard(dragging.id) || {});
+    const x = Math.round(clamp(p.x - dragging.ox, 0, BOARD.w - sz.w)), y = Math.round(clamp(p.y - dragging.oy, 0, BOARD.h - sz.h));
     if (!dragging.moved && Math.abs(x - dragging.x) + Math.abs(y - dragging.y) < 4) return;
     if (!dragging.moved) { dragging.moved = true; n.classList.add('drag'); n.style.zIndex = '99999'; }
     dragging.x = x; dragging.y = y;
@@ -398,7 +410,7 @@ function bindNote(n) {
   n.addEventListener('dblclick', (e) => {
     e.stopPropagation();
     const c = findCard(n.dataset.id);
-    if (!c || c.text === null || !canEdit(c)) return;
+    if (!c || c.text === null || c.kind === 'image' || !canEdit(c)) return;
     editing = c.id; selected = c.id; renderNotes();
   });
 }
@@ -434,6 +446,89 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ---------- images ----------
+function resizeHandle(c) {
+  const h = el('div', { class: 'irs', title: 'Zmień rozmiar', 'aria-label': 'Zmień rozmiar obrazka' });
+  h.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const n = noteEls.get(c.id), start = toBoard(e), w0 = sizeOf(c).w, ar = sizeOf(c).h / w0;
+    let w = w0;
+    h.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      w = Math.round(clamp(w0 + toBoard(ev).x - start.x, 60, Math.min(1200, BOARD.w - c.x)));
+      n.style.width = w + 'px'; n.style.height = Math.round(w * ar) + 'px';
+    };
+    const up = () => {
+      h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
+      if (w !== w0) updateCard(c.id, { w, h: Math.round(w * ar) });
+    };
+    h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  });
+  return h;
+}
+
+// shrink to at most 1200 px and ~550 KB so the free server stays fast
+async function compress(file) {
+  const bmp = await createImageBitmap(file);
+  let max = 1200, quality = 0.85;
+  for (let i = 0; i < 6; i++) {
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(bmp.width * k)); cv.height = Math.max(1, Math.round(bmp.height * k));
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    let url = cv.toDataURL('image/webp', quality);
+    if (!url.startsWith('data:image/webp')) url = cv.toDataURL('image/jpeg', quality);
+    if (url.length * 0.75 < 550 * 1024) return { url, w: cv.width, h: cv.height };
+    max = Math.round(max * 0.8); quality = Math.max(0.6, quality - 0.08);
+  }
+  throw new Error('too big');
+}
+
+async function addImage(file, x, y) {
+  if (!state || !file || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { toast('Obsługiwane są obrazki PNG, JPG, WebP i GIF'); return; }
+  let img;
+  try { img = await compress(file); } catch { toast('Nie udało się wczytać obrazka'); return; }
+  const ar = img.h / img.w;
+  const w = Math.round(Math.min(img.w, ar > 1 ? 280 : 400));
+  const h = Math.round(w * ar);
+  const card = { id: rid(), kind: 'image', x: Math.round(clamp(x - w / 2, 0, BOARD.w - w)), y: Math.round(clamp(y - h / 2, 0, BOARD.h - h)), w, h, z: Date.now(), imgUrl: null, color: COLORS[0], text: '', authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
+  if (!send('addCard', { cardId: card.id, kind: 'image', img: img.url, x: card.x, y: card.y, w, ar })) return;
+  state.cards.push(card); selected = card.id;
+  renderNotes();
+}
+const viewCenter = () => { const r = vp.getBoundingClientRect(); return { x: (vp.scrollLeft + r.width / 2) / scale, y: (vp.scrollTop + r.height / 2) / scale }; };
+const pastePoint = () => lastCur || viewCenter();
+
+$('#add-img').onclick = () => $('#img-file').click();
+$('#img-file').addEventListener('change', (e) => {
+  const c = viewCenter();
+  [...e.target.files].forEach((f, i) => addImage(f, c.x + i * 40, c.y + i * 40));
+  e.target.value = '';
+});
+document.addEventListener('paste', (e) => {
+  if (!state || editing || e.target.closest?.('input,textarea,dialog')) return;
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+  const p = pastePoint();
+  if (files.length) { e.preventDefault(); files.forEach((f, i) => addImage(f, p.x + i * 40, p.y + i * 40)); return; }
+  const text = clip(e.clipboardData?.getData('text/plain'), 1000);
+  if (text) {
+    e.preventDefault();
+    const card = { id: rid(), x: Math.round(clamp(p.x - NOTE_W / 2, 0, BOARD.w - NOTE_W)), y: Math.round(clamp(p.y - 30, 0, BOARD.h - NOTE_H)), z: Date.now(), color: pickColor, text, authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
+    if (send('addCard', { cardId: card.id, x: card.x, y: card.y, color: card.color, text })) { state.cards.push(card); renderNotes(); }
+  }
+});
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+vp.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; $('#dropmask').hidden = false; } });
+vp.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('#dropmask').hidden = true; } });
+vp.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+vp.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $('#dropmask').hidden = true;
+  const p = toBoard(e);
+  [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')).forEach((f, i) => addImage(f, p.x + i * 40, p.y + i * 40));
+});
+
 // ---------- cursors ----------
 function renderCursors() {
   const box = $('#cursors'); if (!box) return;
@@ -457,9 +552,9 @@ function renderSide() {
   const ph = phase();
   $('#rank-box').hidden = ph !== 'discuss';
   if (ph === 'discuss') {
-    const top = state.cards.filter((c) => c.text).sort((a, b) => (b.votes || 0) - (a.votes || 0)).slice(0, 10);
+    const top = state.cards.filter((c) => c.text || c.imgUrl).sort((a, b) => (b.votes || 0) - (a.votes || 0)).slice(0, 10);
     $('#rank').replaceChildren(...(top.length ? top.map((c) => el('li', { onclick: () => focusNote(c), title: 'Pokaż na tablicy' },
-      el('b', {}, String(c.votes || 0)), el('span', {}, clip(c.text, 200), el('small', {}, c.mine ? 'Ty' : clip(c.authorName, 40))))) : [el('li', { class: 'empty' }, 'Brak karteczek.')]));
+      el('b', {}, String(c.votes || 0)), el('span', {}, c.kind === 'image' ? el('img', { src: c.imgUrl, alt: 'Obrazek' }) : clip(c.text, 200), el('small', {}, c.mine ? 'Ty' : clip(c.authorName, 40))))) : [el('li', { class: 'empty' }, 'Brak karteczek.')]));
   }
   const list = $('#alist');
   if (!state.actions.length) { list.replaceChildren(el('li', { class: 'empty' }, 'Brak akcji. Dopiszcie je w trakcie dyskusji.')); return; }
@@ -470,8 +565,8 @@ function renderSide() {
     el('button', { class: 'ib', type: 'button', 'aria-label': 'Usuń akcję', onclick: async () => { if (await ask('Usunąć tę akcję?')) send('deleteAction', { actionId: a.id }); } }, '✕'))));
 }
 function focusNote(c) {
-  const r = vp.getBoundingClientRect();
-  vp.scrollTo({ left: (c.x + NOTE_W / 2) * scale - r.width / 2, top: (c.y + NOTE_H / 2) * scale - r.height / 2, behavior: 'smooth' });
+  const r = vp.getBoundingClientRect(), s = sizeOf(c);
+  vp.scrollTo({ left: (c.x + s.w / 2) * scale - r.width / 2, top: (c.y + s.h / 2) * scale - r.height / 2, behavior: 'smooth' });
   selected = c.id; renderNotes();
 }
 $('#aform').addEventListener('submit', (e) => {
@@ -507,8 +602,8 @@ $('#share-btn').onclick = async () => {
 };
 
 function summary() {
-  const zs = state.zones, list = state.cards.filter((c) => c.text);
-  const inZone = (c, z) => c.x + NOTE_W / 2 >= z.x && c.x + NOTE_W / 2 <= z.x + z.w && c.y + NOTE_H / 2 >= z.y && c.y + NOTE_H / 2 <= z.y + z.h;
+  const zs = state.zones, list = state.cards.filter((c) => c.text || c.imgUrl);
+  const inZone = (c, z) => { const s = sizeOf(c), cx = c.x + s.w / 2, cy = c.y + s.h / 2; return cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h; };
   const groups = zs.map((z) => ({ title: z.title, cards: list.filter((c) => inZone(c, z)) }));
   const rest = list.filter((c) => !zs.some((z) => inZone(c, z)));
   if (rest.length || !zs.length) groups.push({ title: zs.length ? 'Poza sekcjami' : 'Karteczki', cards: rest });
@@ -516,7 +611,7 @@ function summary() {
   for (const g of groups) {
     out.push(`## ${g.title}`, '');
     if (!g.cards.length) out.push('(brak karteczek)');
-    g.cards.sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((c) => out.push(`- ${String(c.text).replace(/\s*\n+\s*/g, ' ')} (${c.mine ? state.me.name : c.authorName || 'ktoś'}${c.votes ? `, ${c.votes} gł.` : ''})`));
+    g.cards.sort((a, b) => (b.votes || 0) - (a.votes || 0)).forEach((c) => out.push(`- ${c.kind === 'image' ? '[obrazek: ' + location.origin + c.imgUrl + ']' : String(c.text).replace(/\s*\n+\s*/g, ' ')} (${c.mine ? state.me.name : c.authorName || 'ktoś'}${c.votes ? `, ${c.votes} gł.` : ''})`));
     out.push('');
   }
   out.push('## Akcje do podjęcia', '');

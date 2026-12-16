@@ -90,3 +90,34 @@ test('join requires a name and an existing room', async () => {
   assert.equal(d.errors[0], 'Podaj imię');
   c.ws.close(); d.ws.close();
 });
+
+test('images are stored, hidden while writing and served after reveal', async () => {
+  const r = await createRoom();
+  const anna = client(r.id, 'Anna', r.ownerToken);
+  const bob = client(r.id, 'Bob');
+  await Promise.all([anna.ready, bob.ready]);
+  // 1x1 transparent PNG
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  bob.send('addCard', { cardId: 'img-bob-1', kind: 'image', img: png, x: 10, y: 10, w: 300, ar: 0.5 });
+  bob.send('addCard', { kind: 'image', img: 'data:text/html;base64,PGgxPg==', x: 10, y: 10 });
+  await settle();
+  assert.match(bob.errors.at(-1), /format/);
+  assert.equal(bob.state.cards.length, 1);
+  const own = bob.state.cards[0];
+  assert.equal(own.kind, 'image');
+  assert.deepEqual([own.w, own.h], [300, 150]);
+  assert.ok(own.imgUrl, 'author sees own image');
+  assert.equal(anna.state.cards[0].imgUrl, null, 'hidden from others while writing');
+  const res = await fetch(`http://${base}${own.imgUrl}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  anna.send('setPhase', { phase: 'reveal' });
+  bob.send('updateCard', { cardId: 'img-bob-1', w: 400 });
+  await settle();
+  assert.equal(anna.state.cards[0].imgUrl, own.imgUrl);
+  assert.deepEqual([anna.state.cards[0].w, anna.state.cards[0].h], [400, 200]);
+  bob.send('deleteCard', { cardId: 'img-bob-1' });
+  await settle();
+  assert.equal((await fetch(`http://${base}${own.imgUrl}`)).status, 404);
+  anna.ws.close(); bob.ws.close();
+});

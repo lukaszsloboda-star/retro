@@ -40,9 +40,17 @@ U góry strony serwisu zobaczysz adres w stylu `https://retro-tsh.onrender.com`.
 ## Co warto wiedzieć o darmowym planie
 
 - **Usypianie:** po ok. 15 minutach bez ruchu serwer się usypia. Pierwsze wejście potem trwa do minuty. Otwórz link kilka minut przed spotkaniem.
-- **Dane są tymczasowe:** gdy serwer się uśpi albo zrestartuje, pokoje i karteczki znikają. W trakcie retro to nie przeszkadza, ale **zawsze skopiuj podsumowanie na koniec spotkania**.
+- **Dane są tymczasowe:** gdy serwer się uśpi albo zrestartuje, pokoje, karteczki i obrazki znikają. W trakcie retro to nie przeszkadza, ale **zawsze skopiuj podsumowanie na koniec spotkania**.
 - Jeśli chcesz, żeby pokoje zostawały na stałe, potrzebny jest płatny plan Render z dyskiem (od ok. 7 USD miesięcznie plus koszt dysku).
 
 ## Aktualizacja aplikacji
 
 Gdy dostaniesz nową wersję plików, wgraj je do repozytorium tak jak w kroku 1 (**Add file → Upload files**). Render sam wdroży nową wersję w ciągu kilku minut.
+
+### Wgrywanie nowej wersji krok po kroku
+
+1. Rozpakuj nową paczkę `retro-app.zip`.
+2. Otwórz swoje repozytorium na GitHubie i kliknij **Add file → Upload files**.
+3. Przeciągnij całą zawartość nowego folderu `retro-app`, tak jak za pierwszym razem. GitHub nadpisze zmienione pliki.
+4. Kliknij **Commit changes**.
+5. W Render w zakładce **Events** zobaczysz nowe wdrożenie. Po 2–4 minutach status wróci do **Live**.

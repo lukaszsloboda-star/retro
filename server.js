@@ -9,11 +9,13 @@ const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'rooms.json');
+const IMG_DIR = path.join(path.dirname(DATA_FILE), 'img');
 
 const BOARD = { w: 2600, h: 1500 };
 const NOTE = { w: 200, h: 150 };
 const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
-const LIMITS = { name: 40, roomName: 80, text: 1000, zones: 12, cardsPerRoom: 1500, actionsPerRoom: 300 };
+const LIMITS = { name: 40, roomName: 80, text: 1000, zones: 12, cardsPerRoom: 1500, actionsPerRoom: 300, imageBytes: 600 * 1024, imagesPerRoom: 80, imageBytesPerRoom: 25 * 1024 * 1024 };
+const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const PHASES = ['write', 'reveal', 'vote', 'discuss'];
 const ROOM_TTL_MS = 1000 * 60 * 60 * 24 * 90; // rooms untouched for 90 days are removed
 
@@ -32,6 +34,12 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const isId = (v) => typeof v === 'string' && /^[\w-]{4,40}$/.test(v);
 const hex = (c, d) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
+
+const imgPath = (key) => path.join(IMG_DIR, key);
+function removeImage(card) {
+  if (card && card.imgKey) fs.rm(imgPath(card.imgKey), { force: true }, () => {});
+}
+const cardSize = (c) => ({ w: c.kind === 'image' ? c.w : NOTE.w, h: c.kind === 'image' ? c.h : NOTE.h });
 
 function zoneLayout(list) {
   const n = list.length;
@@ -127,10 +135,20 @@ app.get('/api/rooms/:id', (req, res) => {
 
 app.get('/r/:id', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'room.html')));
 
+// images are served by a key that only appears in a viewer's state once the image is visible to them
+app.get('/img/:roomId/:key', (req, res) => {
+  const room = rooms.get(req.params.roomId);
+  const card = room && room.cards.find((c) => c.kind === 'image' && c.imgKey === req.params.key);
+  if (!card) return res.status(404).end();
+  res.set('Cache-Control', 'private, max-age=31536000, immutable');
+  res.type(card.mime);
+  res.sendFile(imgPath(card.imgKey), (err) => { if (err && !res.headersSent) res.status(404).end(); });
+});
+
 const server = http.createServer(app);
 
 // ---------- websocket ----------
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
 /** roomId -> Set<ws> */
 const sockets = new Map();
 
@@ -150,9 +168,12 @@ function viewFor(room, ws) {
   const cards = room.cards.map((c) => {
     const mine = c.authorId === me;
     const hidden = hide && !mine;
+    const size = cardSize(c);
     return {
       id: c.id,
-      x: c.x, y: c.y, z: c.z,
+      kind: c.kind === 'image' ? 'image' : 'note',
+      x: c.x, y: c.y, z: c.z, w: size.w, h: size.h,
+      imgUrl: c.kind === 'image' && !hidden ? `/img/${room.id}/${c.imgKey}` : null,
       color: c.color,
       text: hidden ? null : c.text,
       authorName: hidden ? null : c.authorName,
@@ -202,10 +223,32 @@ const handlers = {
   addCard(room, ws, m) {
     if (room.cards.length >= LIMITS.cardsPerRoom) return sendError(ws, 'Osiągnięto limit karteczek w pokoju');
     const id = isId(m.cardId) && !findCard(room, m.cardId) ? m.cardId : newId(6);
+    let image = null;
+    if (m.kind === 'image') {
+      const match = typeof m.img === 'string' && /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(m.img);
+      if (!match) return sendError(ws, 'Nieobsługiwany format obrazka');
+      const buf = Buffer.from(match[2], 'base64');
+      if (!buf.length || buf.length > LIMITS.imageBytes) return sendError(ws, 'Obrazek jest za duży');
+      const imgs = room.cards.filter((c) => c.kind === 'image');
+      if (imgs.length >= LIMITS.imagesPerRoom) return sendError(ws, 'Osiągnięto limit obrazków w pokoju');
+      if (imgs.reduce((a, c) => a + (c.bytes || 0), 0) + buf.length > LIMITS.imageBytesPerRoom) return sendError(ws, 'Osiągnięto limit miejsca na obrazki w pokoju');
+      const key = newId(16);
+      try {
+        fs.mkdirSync(IMG_DIR, { recursive: true });
+        fs.writeFileSync(imgPath(key), buf);
+      } catch {
+        return sendError(ws, 'Nie udało się zapisać obrazka');
+      }
+      const ar = clamp(num(m.ar, 0.75), 0.05, 20);
+      const w = Math.round(clamp(num(m.w, 320), 60, 1200));
+      image = { kind: 'image', imgKey: key, mime: match[1], bytes: buf.length, ar, w, h: Math.max(30, Math.round(w * ar)) };
+    }
+    const size = image || NOTE;
     room.cards.push({
+      ...(image || {}),
       id,
-      x: Math.round(clamp(num(m.x, 100), 0, BOARD.w - NOTE.w)),
-      y: Math.round(clamp(num(m.y, 100), 0, BOARD.h - NOTE.h)),
+      x: Math.round(clamp(num(m.x, 100), 0, BOARD.w - size.w)),
+      y: Math.round(clamp(num(m.y, 100), 0, BOARD.h - size.h)),
       z: Date.now(),
       color: COLORS.includes(m.color) ? m.color : COLORS[0],
       text: clean(m.text, LIMITS.text),
@@ -219,17 +262,22 @@ const handlers = {
     const card = findCard(room, m.cardId);
     if (!card) return;
     const moving = m.x !== undefined || m.y !== undefined;
-    const editing = m.text !== undefined || m.color !== undefined;
+    const editing = m.text !== undefined || m.color !== undefined || m.w !== undefined;
     if (moving) {
       if (room.phase === 'write' && card.authorId !== ws.userId) return sendError(ws, 'Do odkrycia możesz przesuwać tylko swoje karteczki');
-      card.x = Math.round(clamp(num(m.x, card.x), 0, BOARD.w - NOTE.w));
-      card.y = Math.round(clamp(num(m.y, card.y), 0, BOARD.h - NOTE.h));
+      const size = cardSize(card);
+      card.x = Math.round(clamp(num(m.x, card.x), 0, BOARD.w - size.w));
+      card.y = Math.round(clamp(num(m.y, card.y), 0, BOARD.h - size.h));
       card.z = Date.now();
     }
     if (editing) {
       if (!canEdit(ws, card)) return sendError(ws, 'Możesz zmieniać tylko swoje karteczki');
       if (typeof m.text === 'string') card.text = clean(m.text, LIMITS.text);
       if (COLORS.includes(m.color)) card.color = m.color;
+      if (card.kind === 'image' && typeof m.w === 'number') {
+        card.w = Math.round(clamp(m.w, 60, Math.min(1200, BOARD.w - card.x)));
+        card.h = Math.max(30, Math.round(card.w * card.ar));
+      }
     }
   },
   deleteCard(room, ws, m) {
@@ -237,6 +285,7 @@ const handlers = {
     if (!card) return;
     if (!canEdit(ws, card)) return sendError(ws, 'Możesz usuwać tylko swoje karteczki');
     room.cards = room.cards.filter((c) => c !== card);
+    removeImage(card);
   },
   vote(room, ws, m) {
     if (room.phase !== 'vote') return sendError(ws, 'Głosowanie nie jest teraz aktywne');
@@ -284,6 +333,7 @@ const handlers = {
   },
   deleteRoom(room) {
     rooms.delete(room.id);
+    room.cards.forEach(removeImage);
     for (const s of sockets.get(room.id) || []) {
       if (s.readyState === s.OPEN) s.send(JSON.stringify({ type: 'deleted' }));
     }
@@ -365,7 +415,10 @@ const heartbeat = setInterval(() => {
 
 const cleanup = setInterval(() => {
   const cutoff = Date.now() - ROOM_TTL_MS;
-  for (const [id, r] of rooms) if ((r.touchedAt || r.createdAt) < cutoff && !sockets.has(id)) rooms.delete(id);
+  for (const [id, r] of rooms) if ((r.touchedAt || r.createdAt) < cutoff && !sockets.has(id)) {
+      rooms.delete(id);
+      r.cards.forEach(removeImage);
+    }
   scheduleSave();
 }, 1000 * 60 * 60).unref();
 wss.on('close', () => {

@@ -3,6 +3,7 @@
 Tablica do retrospektyw zespołowych w czasie rzeczywistym, w stylu połączenia retro boardu z FigJamem. Każdy pokój ma własny link, a uczestnicy nie zakładają kont: przy wejściu podają tylko imię.
 
 - Karteczki w 6 kolorach, przyklejane i przesuwane w dowolnym miejscu tablicy.
+- Obrazki: wklejanie Cmd + V, przeciąganie plików na tablicę albo przycisk „+ Obrazek”. Obrazki są pomniejszane do 1200 px. Wklejony tekst od razu staje się karteczką.
 - Etapy: pisanie (cudze karteczki zakryte), odkrycie (widać autorów), głosowanie, dyskusja z rankingiem.
 - Kursory innych osób i przesuwanie karteczek widoczne na żywo.
 - Sekcje z szablonu jako tło (prowadzący przesuwa je, zmienia rozmiar i nazwy), timer, lista akcji, kopiowanie podsumowania.

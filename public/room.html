@@ -41,9 +41,12 @@
       <div class="toolbar">
         <button class="btn sm red" id="add-note" type="button">+ Karteczka</button>
         <span id="swatches" style="display:flex;gap:4px"></span>
+        <button class="btn sm" id="add-img" type="button" title="Możesz też wkleić obrazek (Cmd + V) albo przeciągnąć plik na tablicę">+ Obrazek</button>
+        <input type="file" id="img-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         <span class="sep" id="zsep" hidden></span>
         <button class="btn sm" id="add-zone" type="button" hidden>+ Sekcja</button>
       </div>
+      <div class="dropmask" id="dropmask" hidden>Upuść obrazek na tablicy</div>
       <div class="viewport" id="vp"><div class="sizer" id="sizer"><div class="stage" id="stage">
         <div id="zones"></div><div id="notes"></div><div id="cursors"></div>
       </div></div></div>
