@@ -2,7 +2,9 @@
 {
 const $ = (s) => document.querySelector(s);
 const roomId = decodeURIComponent(location.pathname.split('/').pop());
-const BOARD = { w: 2600, h: 1500 };
+const BOARD = { w: 4000, h: 2600 };
+const AREA_W = 2600; // width of the template sections, used for the starting zoom
+const PAD = 1200; // empty space (screen px) around the board, so it can always be dragged around
 const NOTE_W = 200, NOTE_H = 150;
 const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
 const COLOR_NAMES = ['żółty', 'różowy', 'zielony', 'niebieski', 'pomarańczowy', 'fioletowy'];
@@ -190,19 +192,27 @@ function applyScale(s, cx, cy) {
   const old = scale; scale = clamp(s, 0.25, 2);
   const rect = vp.getBoundingClientRect();
   cx ??= rect.width / 2; cy ??= rect.height / 2;
-  const bx = (vp.scrollLeft + cx) / old, by = (vp.scrollTop + cy) / old;
-  $('#sizer').style.width = BOARD.w * scale + 'px'; $('#sizer').style.height = BOARD.h * scale + 'px';
-  $('#stage').style.width = BOARD.w + 'px'; $('#stage').style.height = BOARD.h + 'px';
-  $('#stage').style.transform = `scale(${scale})`;
-  vp.scrollLeft = bx * scale - cx; vp.scrollTop = by * scale - cy;
+  const bx = (vp.scrollLeft + cx - PAD) / old, by = (vp.scrollTop + cy - PAD) / old;
+  $('#sizer').style.width = BOARD.w * scale + 2 * PAD + 'px'; $('#sizer').style.height = BOARD.h * scale + 2 * PAD + 'px';
+  Object.assign($('#stage').style, { width: BOARD.w + 'px', height: BOARD.h + 'px', left: PAD + 'px', top: PAD + 'px', transform: `scale(${scale})` });
+  vp.scrollLeft = PAD + bx * scale - cx; vp.scrollTop = PAD + by * scale - cy;
   $('#z-val').textContent = Math.round(scale * 100) + '%';
   renderCursors();
 }
-function fit() { const r = vp.getBoundingClientRect(); applyScale(Math.min(r.width / BOARD.w, r.height / BOARD.h) * 0.98); vp.scrollLeft = 0; vp.scrollTop = 0; }
-function startView() { const r = vp.getBoundingClientRect(); applyScale(clamp(r.width / BOARD.w, 0.6, 1)); vp.scrollLeft = 0; vp.scrollTop = 0; }
+// show everything that is on the board: sections, notes and images
+function fit() {
+  const r = vp.getBoundingClientRect(), boxes = [...(state?.zones || []).map((z) => ({ x: z.x, y: z.y - 60, w: z.w, h: z.h + 60 })), ...(state?.cards || []).map((c) => ({ x: c.x, y: c.y, ...sizeOf(c) }))];
+  if (!boxes.length) return startView();
+  const x0 = Math.min(...boxes.map((b) => b.x)) - 40, y0 = Math.min(...boxes.map((b) => b.y)) - 40;
+  const x1 = Math.max(...boxes.map((b) => b.x + b.w)) + 40, y1 = Math.max(...boxes.map((b) => b.y + b.h)) + 40;
+  applyScale(Math.min(r.width / (x1 - x0), r.height / (y1 - y0), 1.5));
+  vp.scrollLeft = PAD + ((x0 + x1) / 2) * scale - r.width / 2; vp.scrollTop = PAD + ((y0 + y1) / 2) * scale - r.height / 2;
+}
+function startView() { const r = vp.getBoundingClientRect(); applyScale(clamp(r.width / AREA_W, 0.6, 1)); vp.scrollLeft = PAD; vp.scrollTop = PAD; }
 $('#z-in').onclick = () => applyScale(scale * 1.2);
 $('#z-out').onclick = () => applyScale(scale / 1.2);
 $('#z-fit').onclick = fit;
+$('#z-fit').title = 'Pokaż całą zawartość tablicy';
 vp.addEventListener('wheel', (e) => {
   if (!e.ctrlKey && !e.metaKey) return;
   e.preventDefault();
@@ -242,15 +252,15 @@ function renderSwatches() {
 }
 renderSwatches();
 $('#add-note').onclick = () => {
-  const r = vp.getBoundingClientRect();
-  addNote((vp.scrollLeft + r.width / 2) / scale - NOTE_W / 2 + (Math.random() * 60 - 30), (vp.scrollTop + r.height / 2) / scale - NOTE_H / 2 + (Math.random() * 60 - 30));
+  const c = viewCenter();
+  addNote(c.x - NOTE_W / 2 + (Math.random() * 60 - 30), c.y - NOTE_H / 2 + (Math.random() * 60 - 30));
 };
 function addNote(x, y) {
   if (!state) return;
   const card = { id: rid(), x: Math.round(clamp(x, 0, BOARD.w - NOTE_W)), y: Math.round(clamp(y, 0, BOARD.h - NOTE_H)), z: Date.now(), color: pickColor, text: '', authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
   if (!send('addCard', { cardId: card.id, x: card.x, y: card.y, color: card.color, text: '' })) return;
   state.cards.push(card);
-  editing = card.id; selected = card.id;
+  editing = card.id; selected = card.id; newNotes.add(card.id);
   renderNotes();
 }
 
@@ -289,15 +299,45 @@ function dragZone(handle, z, calc, zEl) {
     handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
   });
 }
-function saveZones(list) { if (send('setZones', { zones: list })) { state.zones = list; renderZones(); } }
+function saveZones(list, rec = true) {
+  const prev = state.zones;
+  if (!isFac() || !send('setZones', { zones: list })) return false;
+  state.zones = list; renderZones();
+  if (rec) record('zmiana sekcji', () => saveZones(prev, false), () => saveZones(list, false));
+  return true;
+}
 async function renameZone(zid) { const z = state.zones.find((x) => x.id === zid); const t = await editText('Nazwa sekcji', z.title); if (t) saveZones(state.zones.map((x) => (x.id === zid ? { ...x, title: clip(t, 60) } : x))); }
 async function deleteZone(zid) { if (await ask('Usunąć sekcję? Karteczki zostaną na tablicy.')) saveZones(state.zones.filter((x) => x.id !== zid)); }
 $('#add-zone').onclick = async () => {
   const t = await editText('Nazwa nowej sekcji', ''); if (!t) return;
-  const r = vp.getBoundingClientRect();
-  const x = clamp((vp.scrollLeft + r.width / 2) / scale - 350, 0, BOARD.w - 700), y = clamp((vp.scrollTop + r.height / 2) / scale - 250, 60, BOARD.h - 500);
+  const c = viewCenter();
+  const x = clamp(c.x - 350, 0, BOARD.w - 700), y = clamp(c.y - 250, 60, BOARD.h - 500);
   saveZones([...state.zones, { id: rid(6), title: clip(t, 60), color: ZONE_COLORS[state.zones.length % ZONE_COLORS.length], x: Math.round(x), y: Math.round(y), w: 700, h: 500 }]);
 };
+
+// ---------- undo / redo (your own changes, newest first) ----------
+const undoStack = [], redoStack = [];
+function record(label, undo, redo) {
+  undoStack.push({ label, undo, redo });
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack.length = 0;
+  renderHistory();
+}
+function runHistory(from, to, dir) {
+  const step = from.pop();
+  if (!step) return toast(dir === 'undo' ? 'Nie ma nic do cofnięcia' : 'Nie ma nic do przywrócenia');
+  if (step[dir]() === false) { toast('Tego już nie da się cofnąć: element zmienił się albo zniknął'); renderHistory(); return; }
+  to.push(step);
+  toast((dir === 'undo' ? 'Cofnięto: ' : 'Przywrócono: ') + step.label);
+  renderHistory();
+}
+const undo = () => runHistory(undoStack, redoStack, 'undo');
+const redo = () => runHistory(redoStack, undoStack, 'redo');
+function renderHistory() { $('#undo-btn').disabled = !undoStack.length; $('#redo-btn').disabled = !redoStack.length; }
+$('#undo-btn').onclick = undo;
+$('#redo-btn').onclick = redo;
+const LABELS = { x: 'przesunięcie', text: 'zmiana tekstu', color: 'zmiana koloru', w: 'zmiana rozmiaru' };
+const newNotes = new Set(); // notes created and still being written for the first time
 
 // ---------- notes ----------
 const noteEls = new Map();
@@ -415,31 +455,58 @@ function bindNote(n) {
   });
 }
 
-function updateCard(cid, patch) {
-  const c = findCard(cid); if (!c) return;
+function updateCard(cid, patch, rec = true) {
+  const c = findCard(cid); if (!c) return false;
   const { z, ...wire } = patch;
-  if (!send('updateCard', { cardId: cid, ...wire })) return;
+  const prev = Object.fromEntries(Object.keys(wire).map((k) => [k, c[k]]));
+  if (!send('updateCard', { cardId: cid, ...wire })) return false;
   Object.assign(c, patch);
+  if (rec) record(LABELS[Object.keys(wire).find((k) => LABELS[k])] || 'zmiana', () => updateCard(cid, prev, false), () => updateCard(cid, wire, false));
   renderNotes(); renderSide();
+  return true;
 }
-function deleteCard(cid) {
-  if (!send('deleteCard', { cardId: cid })) return;
-  state.cards = state.cards.filter((c) => c.id !== cid);
+function deleteCard(cid, rec = true) {
+  const c = findCard(cid); if (!c) return false;
+  if (!send('deleteCard', { cardId: cid })) return false;
+  const copy = { ...c };
+  state.cards = state.cards.filter((x) => x.id !== cid);
   if (selected === cid) selected = null;
+  if (rec) record(c.kind === 'image' ? 'usunięcie obrazka' : 'usunięcie karteczki', () => restoreCard(copy), () => deleteCard(cid, false));
   renderNotes(); renderSide();
+  return true;
 }
+function restoreCard(copy) {
+  if (findCard(copy.id) || !send('restoreCard', { cardId: copy.id })) return false;
+  state.cards.push({ ...copy, z: Date.now() });
+  renderNotes(); renderSide();
+  return true;
+}
+// a new card counts as one step: undo removes it, redo brings it back
+function recordAdd(cid, label) {
+  record(label, () => { const c = findCard(cid); if (!c) return false; const copy = { ...c }; recordAdd.copies.set(cid, copy); return deleteCard(cid, false); },
+    () => restoreCard(recordAdd.copies.get(cid) || { id: cid }));
+}
+recordAdd.copies = new Map();
 function finishEdit() {
   const cid = editing; if (!cid) return;
   const ta = noteEls.get(cid)?.querySelector('textarea');
   editing = null;
   const c = findCard(cid); if (!c) return;
   const text = clip(ta ? ta.value : c.text, 1000);
-  if (!text) deleteCard(cid);
+  const isNew = newNotes.delete(cid);
+  if (!text) deleteCard(cid, !isNew);
+  else if (isNew) { updateCard(cid, { text }, false); recordAdd(cid, 'dodanie karteczki'); }
   else if (text !== c.text) updateCard(cid, { text });
   else renderNotes();
 }
 document.addEventListener('keydown', (e) => {
   if (!state || editing || e.target.closest('input,textarea,dialog')) return;
+  const k = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && (k === 'z' || k === 'y')) {
+    e.preventDefault();
+    if (k === 'y' || e.shiftKey) redo(); else undo();
+    return;
+  }
   if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
     const c = findCard(selected);
     if (c && canEdit(c) && c.text !== null) { e.preventDefault(); ask('Usunąć tę karteczkę?').then((ok) => ok && deleteCard(c.id)); }
@@ -494,9 +561,10 @@ async function addImage(file, x, y) {
   const card = { id: rid(), kind: 'image', x: Math.round(clamp(x - w / 2, 0, BOARD.w - w)), y: Math.round(clamp(y - h / 2, 0, BOARD.h - h)), w, h, z: Date.now(), imgUrl: null, color: COLORS[0], text: '', authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
   if (!send('addCard', { cardId: card.id, kind: 'image', img: img.url, x: card.x, y: card.y, w, ar })) return;
   state.cards.push(card); selected = card.id;
+  recordAdd(card.id, 'dodanie obrazka');
   renderNotes();
 }
-const viewCenter = () => { const r = vp.getBoundingClientRect(); return { x: (vp.scrollLeft + r.width / 2) / scale, y: (vp.scrollTop + r.height / 2) / scale }; };
+function viewCenter() { const r = vp.getBoundingClientRect(); return { x: clamp((vp.scrollLeft - PAD + r.width / 2) / scale, 0, BOARD.w), y: clamp((vp.scrollTop - PAD + r.height / 2) / scale, 0, BOARD.h) }; }
 const pastePoint = () => lastCur || viewCenter();
 
 $('#add-img').onclick = () => $('#img-file').click();
@@ -514,7 +582,7 @@ document.addEventListener('paste', (e) => {
   if (text) {
     e.preventDefault();
     const card = { id: rid(), x: Math.round(clamp(p.x - NOTE_W / 2, 0, BOARD.w - NOTE_W)), y: Math.round(clamp(p.y - 30, 0, BOARD.h - NOTE_H)), z: Date.now(), color: pickColor, text, authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
-    if (send('addCard', { cardId: card.id, x: card.x, y: card.y, color: card.color, text })) { state.cards.push(card); renderNotes(); }
+    if (send('addCard', { cardId: card.id, x: card.x, y: card.y, color: card.color, text })) { state.cards.push(card); recordAdd(card.id, 'wklejenie karteczki'); renderNotes(); }
   }
 });
 let dragDepth = 0;
@@ -566,7 +634,7 @@ function renderSide() {
 }
 function focusNote(c) {
   const r = vp.getBoundingClientRect(), s = sizeOf(c);
-  vp.scrollTo({ left: (c.x + s.w / 2) * scale - r.width / 2, top: (c.y + s.h / 2) * scale - r.height / 2, behavior: 'smooth' });
+  vp.scrollTo({ left: PAD + (c.x + s.w / 2) * scale - r.width / 2, top: PAD + (c.y + s.h / 2) * scale - r.height / 2, behavior: 'smooth' });
   selected = c.id; renderNotes();
 }
 $('#aform').addEventListener('submit', (e) => {

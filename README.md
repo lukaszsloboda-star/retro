@@ -6,6 +6,7 @@ Tablica do retrospektyw zespołowych w czasie rzeczywistym, w stylu połączenia
 - Obrazki: wklejanie Cmd + V, przeciąganie plików na tablicę albo przycisk „+ Obrazek”. Obrazki są pomniejszane do 1200 px. Wklejony tekst od razu staje się karteczką.
 - Etapy: pisanie (cudze karteczki zakryte), odkrycie (widać autorów), głosowanie, dyskusja z rankingiem.
 - Kursory innych osób i przesuwanie karteczek widoczne na żywo.
+- Cofanie i przywracanie własnych zmian: Cmd + Z i Cmd + Shift + Z (na Windowsie Ctrl + Z i Ctrl + Y) albo strzałki na pasku narzędzi.
 - Sekcje z szablonu jako tło (prowadzący przesuwa je, zmienia rozmiar i nazwy), timer, lista akcji, kopiowanie podsumowania.
 
 ## Wdrożenie na Render.com

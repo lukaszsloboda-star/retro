@@ -121,3 +121,36 @@ test('images are stored, hidden while writing and served after reveal', async ()
   assert.equal((await fetch(`http://${base}${own.imgUrl}`)).status, 404);
   anna.ws.close(); bob.ws.close();
 });
+
+test('deleted cards can be restored by whoever deleted them', async () => {
+  const r = await createRoom();
+  const anna = client(r.id, 'Anna', r.ownerToken);
+  const bob = client(r.id, 'Bob');
+  await Promise.all([anna.ready, bob.ready]);
+  bob.send('addCard', { cardId: 'undo-card-1', x: 50, y: 60, color: '#b9f0a8', text: 'Do cofnięcia' });
+  await settle();
+  bob.send('vote', { cardId: 'undo-card-1', delta: 1 });
+  bob.send('deleteCard', { cardId: 'undo-card-1' });
+  await settle();
+  assert.equal(bob.state.cards.length, 0);
+  bob.send('addCard', { cardId: 'undo-card-1', x: 0, y: 0, text: 'kolizja' });
+  await settle();
+  assert.notEqual(bob.state.cards[0].id, 'undo-card-1', 'a trashed id is not reused');
+  const other = bob.state.cards[0].id;
+  bob.send('deleteCard', { cardId: other });
+  bob.send('restoreCard', { cardId: 'undo-card-1' });
+  await settle();
+  assert.equal(bob.state.cards.length, 1);
+  assert.deepEqual([bob.state.cards[0].text, bob.state.cards[0].x, bob.state.cards[0].color], ['Do cofnięcia', 50, '#b9f0a8']);
+  // a non-owner cannot restore what someone else deleted
+  anna.send('deleteCard', { cardId: 'undo-card-1' });
+  await settle();
+  bob.send('restoreCard', { cardId: 'undo-card-1' });
+  await settle();
+  assert.equal(bob.state.cards.length, 0);
+  assert.match(bob.errors.at(-1), /przywrócić/);
+  anna.send('restoreCard', { cardId: 'undo-card-1' });
+  await settle();
+  assert.equal(bob.state.cards.length, 1);
+  anna.ws.close(); bob.ws.close();
+});

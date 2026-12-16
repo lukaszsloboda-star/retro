@@ -11,12 +11,14 @@ const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'rooms.json');
 const IMG_DIR = path.join(path.dirname(DATA_FILE), 'img');
 
-const BOARD = { w: 2600, h: 1500 };
+const BOARD = { w: 4000, h: 2600 };
+const AREA = { w: 2600, h: 1500 }; // where template sections are laid out
 const NOTE = { w: 200, h: 150 };
 const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
 const LIMITS = { name: 40, roomName: 80, text: 1000, zones: 12, cardsPerRoom: 1500, actionsPerRoom: 300, imageBytes: 600 * 1024, imagesPerRoom: 80, imageBytesPerRoom: 25 * 1024 * 1024 };
 const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const PHASES = ['write', 'reveal', 'vote', 'discuss'];
+const TRASH_SIZE = 100; // deleted cards kept per room so a delete can be undone
 const ROOM_TTL_MS = 1000 * 60 * 60 * 24 * 90; // rooms untouched for 90 days are removed
 
 const TEMPLATES = {
@@ -45,8 +47,8 @@ function zoneLayout(list) {
   const n = list.length;
   if (!n) return [];
   const gap = 50, x0 = 60, y0 = 170;
-  const w = Math.floor((BOARD.w - x0 * 2 - gap * (n - 1)) / n);
-  return list.map(([title, color], i) => ({ id: newId(4), title, color, x: x0 + i * (w + gap), y: y0, w, h: BOARD.h - y0 - 60 }));
+  const w = Math.floor((AREA.w - x0 * 2 - gap * (n - 1)) / n);
+  return list.map(([title, color], i) => ({ id: newId(4), title, color, x: x0 + i * (w + gap), y: y0, w, h: AREA.h - y0 - 60 }));
 }
 
 function cleanZone(z) {
@@ -222,7 +224,8 @@ const canEdit = (ws, card) => card.authorId === ws.userId || ws.isOwner;
 const handlers = {
   addCard(room, ws, m) {
     if (room.cards.length >= LIMITS.cardsPerRoom) return sendError(ws, 'Osiągnięto limit karteczek w pokoju');
-    const id = isId(m.cardId) && !findCard(room, m.cardId) ? m.cardId : newId(6);
+    const taken = (cid) => findCard(room, cid) || (room.trash || []).some((c) => c.id === cid);
+    const id = isId(m.cardId) && !taken(m.cardId) ? m.cardId : newId(6);
     let image = null;
     if (m.kind === 'image') {
       const match = typeof m.img === 'string' && /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(m.img);
@@ -231,7 +234,7 @@ const handlers = {
       if (!buf.length || buf.length > LIMITS.imageBytes) return sendError(ws, 'Obrazek jest za duży');
       const imgs = room.cards.filter((c) => c.kind === 'image');
       if (imgs.length >= LIMITS.imagesPerRoom) return sendError(ws, 'Osiągnięto limit obrazków w pokoju');
-      if (imgs.reduce((a, c) => a + (c.bytes || 0), 0) + buf.length > LIMITS.imageBytesPerRoom) return sendError(ws, 'Osiągnięto limit miejsca na obrazki w pokoju');
+      if ([...imgs, ...(room.trash || []).filter((c) => c.kind === 'image')].reduce((a, c) => a + (c.bytes || 0), 0) + buf.length > LIMITS.imageBytesPerRoom) return sendError(ws, 'Osiągnięto limit miejsca na obrazki w pokoju');
       const key = newId(16);
       try {
         fs.mkdirSync(IMG_DIR, { recursive: true });
@@ -285,7 +288,18 @@ const handlers = {
     if (!card) return;
     if (!canEdit(ws, card)) return sendError(ws, 'Możesz usuwać tylko swoje karteczki');
     room.cards = room.cards.filter((c) => c !== card);
-    removeImage(card);
+    room.trash = room.trash || [];
+    room.trash.push({ ...card, deletedBy: ws.userId });
+    while (room.trash.length > TRASH_SIZE) removeImage(room.trash.shift());
+  },
+  restoreCard(room, ws, m) {
+    const i = (room.trash || []).findIndex((c) => c.id === m.cardId);
+    if (i < 0 || findCard(room, m.cardId)) return;
+    const { deletedBy, ...card } = room.trash[i];
+    if (deletedBy !== ws.userId && !ws.isOwner) return sendError(ws, 'Możesz przywrócić tylko karteczki usunięte przez siebie');
+    if (room.cards.length >= LIMITS.cardsPerRoom) return sendError(ws, 'Osiągnięto limit karteczek w pokoju');
+    room.trash.splice(i, 1);
+    room.cards.push({ ...card, z: Date.now() });
   },
   vote(room, ws, m) {
     if (room.phase !== 'vote') return sendError(ws, 'Głosowanie nie jest teraz aktywne');
@@ -333,7 +347,7 @@ const handlers = {
   },
   deleteRoom(room) {
     rooms.delete(room.id);
-    room.cards.forEach(removeImage);
+    [...room.cards, ...(room.trash || [])].forEach(removeImage);
     for (const s of sockets.get(room.id) || []) {
       if (s.readyState === s.OPEN) s.send(JSON.stringify({ type: 'deleted' }));
     }
@@ -417,7 +431,7 @@ const cleanup = setInterval(() => {
   const cutoff = Date.now() - ROOM_TTL_MS;
   for (const [id, r] of rooms) if ((r.touchedAt || r.createdAt) < cutoff && !sockets.has(id)) {
       rooms.delete(id);
-      r.cards.forEach(removeImage);
+      [...r.cards, ...(r.trash || [])].forEach(removeImage);
     }
   scheduleSave();
 }, 1000 * 60 * 60).unref();
