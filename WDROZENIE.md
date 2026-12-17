@@ -30,18 +30,54 @@ Sprawdź, że na liście plików w repozytorium widać `package.json` i `server.
 
 U góry strony serwisu zobaczysz adres w stylu `https://retro-tsh.onrender.com`. To link do Twojej aplikacji.
 
-## Krok 3. Prowadzenie retro
+## Krok 3. Zapis pokoi w Supabase
+
+Bez tego kroku aplikacja działa, ale pokoje znikają, gdy Render uśpi serwer (po ok. 15 minutach bez ruchu). Z Supabase pokoje, karteczki i obrazki zostają na stałe.
+
+### 3a. Załóż projekt
+
+1. Wejdź na https://supabase.com i kliknij **Start your project**. Najprościej zalogować się przez **GitHub**.
+2. Kliknij **New project**. Wpisz nazwę, np. `retro`, wymyśl hasło do bazy (nie będzie potrzebne w aplikacji) i wybierz region **Central EU (Frankfurt)**. Plan **Free**.
+3. Kliknij **Create new project** i poczekaj ok. 2 minuty.
+
+### 3b. Utwórz tabelę i miejsce na obrazki
+
+1. W menu po lewej wybierz **SQL Editor**, potem **New query**.
+2. Otwórz plik `supabase.sql` z folderu `retro-app` (np. w Notatniku lub TextEdit), skopiuj całą zawartość i wklej ją w edytor.
+3. Kliknij **Run**. Powinien pojawić się komunikat `Success. No rows returned`.
+
+### 3c. Skopiuj adres i klucz
+
+1. Kliknij **Project Settings** (ikona zębatki na dole menu).
+2. W zakładce **Data API** (albo **API**) skopiuj **Project URL**, np. `https://abcdefgh.supabase.co`.
+3. W zakładce **API Keys** skopiuj klucz **secret** (zaczyna się od `sb_secret_`). Jeśli go nie widać, kliknij **Create new API keys**. W starszych projektach jest to klucz **service_role** na karcie **Legacy API keys**.
+
+Klucz secret daje pełny dostęp do bazy. Wklejaj go tylko w Render i nikomu go nie wysyłaj, także na czacie.
+
+### 3d. Podaj je w Render
+
+1. W Render otwórz swój serwis i w menu po lewej wybierz **Environment**.
+2. Kliknij **Add Environment Variable** i dodaj dwie zmienne:
+   - `SUPABASE_URL`: adres projektu z kroku 3c,
+   - `SUPABASE_SERVICE_KEY`: klucz secret z kroku 3c.
+3. Kliknij **Save, rebuild, and deploy**.
+4. W zakładce **Logs** po chwili powinno pojawić się `Wczytano 0 pokoi (Supabase)` i `Retro działa na...`.
+
+Sprawdzenie: utwórz pokój i dodaj karteczkę. W Supabase w **Table Editor** w tabeli `retro_rooms` po kilku sekundach pojawi się wiersz.
+
+## Krok 4. Prowadzenie retro
 
 1. Otwórz adres aplikacji, wpisz nazwę retrospektywy i kliknij **Utwórz pokój**. Zostajesz prowadzącym.
 2. Kliknij **Kopiuj link do pokoju** i wyślij link zespołowi, np. na Slacku.
 3. Każdy otwiera link i podaje imię. Konto nie jest potrzebne.
 4. Na koniec kliknij **Kopiuj podsumowanie** i wklej je np. do Confluence.
 
-## Co warto wiedzieć o darmowym planie
+## Co warto wiedzieć o darmowych planach
 
-- **Usypianie:** po ok. 15 minutach bez ruchu serwer się usypia. Pierwsze wejście potem trwa do minuty. Otwórz link kilka minut przed spotkaniem.
-- **Dane są tymczasowe:** gdy serwer się uśpi albo zrestartuje, pokoje, karteczki i obrazki znikają. W trakcie retro to nie przeszkadza, ale **zawsze skopiuj podsumowanie na koniec spotkania**.
-- Jeśli chcesz, żeby pokoje zostawały na stałe, potrzebny jest płatny plan Render z dyskiem (od ok. 7 USD miesięcznie plus koszt dysku).
+- **Usypianie Render:** po ok. 15 minutach bez ruchu serwer się usypia. Pierwsze wejście potem trwa do minuty. Otwórz link kilka minut przed spotkaniem. Pokoje w Supabase zostają.
+- **Pauza Supabase:** darmowy projekt Supabase, który przez 7 dni nie był używany, zostaje wstrzymany. Dane nie znikają. Gdy to się stanie, aplikacja nie wystartuje, a w logach Render zobaczysz `Nie udało się wczytać pokoi`. Wtedy w Supabase otwórz projekt, kliknij **Restore project**, poczekaj kilka minut i w Render kliknij **Manual Deploy → Restart service**. Supabase wysyła e-mail przed wstrzymaniem.
+- Bez Supabase (krok 3 pominięty) pokoje znikają przy każdym uśpieniu serwera. Wtedy **zawsze skopiuj podsumowanie na koniec spotkania**.
+- Pokoje nieużywane przez 90 dni są usuwane automatycznie.
 
 ## Aktualizacja aplikacji
 

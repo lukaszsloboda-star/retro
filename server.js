@@ -3,13 +3,19 @@
 const express = require('express');
 const http = require('http');
 const path = require('path');
-const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { createStore } = require('./store');
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'rooms.json');
 const IMG_DIR = path.join(path.dirname(DATA_FILE), 'img');
+const store = createStore({
+  dataFile: DATA_FILE,
+  imgDir: IMG_DIR,
+  supabaseUrl: process.env.SUPABASE_URL,
+  supabaseKey: process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SECRET_KEY,
+});
 
 const BOARD = { w: 4000, h: 2600 };
 const AREA = { w: 2600, h: 1500 }; // where template sections are laid out
@@ -37,10 +43,7 @@ const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const isId = (v) => typeof v === 'string' && /^[\w-]{4,40}$/.test(v);
 const hex = (c, d) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
 
-const imgPath = (key) => path.join(IMG_DIR, key);
-function removeImage(card) {
-  if (card && card.imgKey) fs.rm(imgPath(card.imgKey), { force: true }, () => {});
-}
+const removeImages = (cards) => store.deleteImages(cards.filter((c) => c && c.imgKey).map((c) => c.imgKey));
 const cardSize = (c) => ({ w: c.kind === 'image' ? c.w : NOTE.w, h: c.kind === 'image' ? c.h : NOTE.h });
 
 function zoneLayout(list) {
@@ -71,30 +74,12 @@ function cleanZone(z) {
 /** @type {Map<string, any>} */
 const rooms = new Map();
 
-function loadRooms() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    for (const room of raw) rooms.set(room.id, room);
-    console.log(`Wczytano ${rooms.size} pokoi z ${DATA_FILE}`);
-  } catch (e) {
-    if (e.code !== 'ENOENT') console.error('Nie udało się wczytać danych:', e.message);
-  }
-}
+store.setRoomsSource(() => [...rooms.values()]);
 
-let saveTimer = null;
-function scheduleSave() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try {
-      fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-      const tmp = DATA_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify([...rooms.values()]));
-      fs.renameSync(tmp, DATA_FILE);
-    } catch (e) {
-      console.error('Nie udało się zapisać danych:', e.message);
-    }
-  }, 1000);
+async function loadRooms() {
+  const list = await store.loadAll();
+  for (const room of list) rooms.set(room.id, room);
+  console.log(`Wczytano ${rooms.size} pokoi (${store.kind === 'supabase' ? 'Supabase' : DATA_FILE})`);
 }
 
 function createRoom({ name, template, votesPerUser }) {
@@ -112,7 +97,7 @@ function createRoom({ name, template, votesPerUser }) {
     actions: [],
   };
   rooms.set(room.id, room);
-  scheduleSave();
+  store.markDirty(room.id);
   return room;
 }
 
@@ -138,13 +123,19 @@ app.get('/api/rooms/:id', (req, res) => {
 app.get('/r/:id', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'room.html')));
 
 // images are served by a key that only appears in a viewer's state once the image is visible to them
-app.get('/img/:roomId/:key', (req, res) => {
+app.get('/img/:roomId/:key', async (req, res) => {
   const room = rooms.get(req.params.roomId);
   const card = room && room.cards.find((c) => c.kind === 'image' && c.imgKey === req.params.key);
   if (!card) return res.status(404).end();
+  let buf = null;
+  try {
+    buf = await store.getImage(card.imgKey);
+  } catch (e) {
+    console.error('Nie udało się pobrać obrazka:', e.message);
+  }
+  if (!buf) return res.status(404).end();
   res.set('Cache-Control', 'private, max-age=31536000, immutable');
-  res.type(card.mime);
-  res.sendFile(imgPath(card.imgKey), (err) => { if (err && !res.headersSent) res.status(404).end(); });
+  res.type(card.mime).send(buf);
 });
 
 const server = http.createServer(app);
@@ -237,8 +228,7 @@ const handlers = {
       if ([...imgs, ...(room.trash || []).filter((c) => c.kind === 'image')].reduce((a, c) => a + (c.bytes || 0), 0) + buf.length > LIMITS.imageBytesPerRoom) return sendError(ws, 'Osiągnięto limit miejsca na obrazki w pokoju');
       const key = newId(16);
       try {
-        fs.mkdirSync(IMG_DIR, { recursive: true });
-        fs.writeFileSync(imgPath(key), buf);
+        store.putImage(key, buf, match[1]);
       } catch {
         return sendError(ws, 'Nie udało się zapisać obrazka');
       }
@@ -290,7 +280,7 @@ const handlers = {
     room.cards = room.cards.filter((c) => c !== card);
     room.trash = room.trash || [];
     room.trash.push({ ...card, deletedBy: ws.userId });
-    while (room.trash.length > TRASH_SIZE) removeImage(room.trash.shift());
+    if (room.trash.length > TRASH_SIZE) removeImages(room.trash.splice(0, room.trash.length - TRASH_SIZE));
   },
   restoreCard(room, ws, m) {
     const i = (room.trash || []).findIndex((c) => c.id === m.cardId);
@@ -347,7 +337,8 @@ const handlers = {
   },
   deleteRoom(room) {
     rooms.delete(room.id);
-    [...room.cards, ...(room.trash || [])].forEach(removeImage);
+    store.markDeleted(room.id);
+    removeImages([...room.cards, ...(room.trash || [])]);
     for (const s of sockets.get(room.id) || []) {
       if (s.readyState === s.OPEN) s.send(JSON.stringify({ type: 'deleted' }));
     }
@@ -383,7 +374,7 @@ wss.on('connection', (ws) => {
       sockets.get(room.id).add(ws);
       for (const c of room.cards) if (c.authorId === ws.userId) c.authorName = name;
       room.touchedAt = Date.now();
-      scheduleSave();
+      store.markDirty(room.id);
       return broadcast(room.id);
     }
 
@@ -401,8 +392,9 @@ wss.on('connection', (ws) => {
     if (!handler) return;
     if (OWNER_ONLY.has(m.type) && !ws.isOwner) return sendError(ws, 'Tylko prowadzący może to zrobić');
     handler(room, ws, m);
+    if (!rooms.has(room.id)) return; // deleted
     room.touchedAt = Date.now();
-    scheduleSave();
+    store.markDirty(room.id);
     broadcast(room.id);
   });
 
@@ -431,18 +423,36 @@ const cleanup = setInterval(() => {
   const cutoff = Date.now() - ROOM_TTL_MS;
   for (const [id, r] of rooms) if ((r.touchedAt || r.createdAt) < cutoff && !sockets.has(id)) {
       rooms.delete(id);
-      [...r.cards, ...(r.trash || [])].forEach(removeImage);
+      store.markDeleted(id);
+      removeImages([...r.cards, ...(r.trash || [])]);
     }
-  scheduleSave();
 }, 1000 * 60 * 60).unref();
 wss.on('close', () => {
   clearInterval(heartbeat);
   clearInterval(cleanup);
 });
 
-loadRooms();
+const ready = loadRooms();
+
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`Retro działa na http://localhost:${PORT}`));
+  ready
+    .then(() => server.listen(PORT, () => console.log(`Retro działa na http://localhost:${PORT}`)))
+    .catch((e) => {
+      console.error('Nie udało się wczytać pokoi, serwer nie wystartuje:', e.message);
+      process.exit(1);
+    });
+  // Render stops the server with SIGTERM (sleep, restart, redeploy): write pending changes first
+  let stopping = false;
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      if (stopping) return;
+      stopping = true;
+      console.log('Zapisuję zmiany przed zatrzymaniem…');
+      const done = () => process.exit(0);
+      store.close().then(done, done);
+      setTimeout(done, 8000).unref();
+    });
+  }
 }
 
-module.exports = { server, rooms };
+module.exports = { server, rooms, ready, store };

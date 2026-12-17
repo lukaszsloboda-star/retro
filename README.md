@@ -13,6 +13,8 @@ Tablica do retrospektyw zespołowych w czasie rzeczywistym, w stylu połączenia
 
 Szczegółowa instrukcja krok po kroku jest w pliku `WDROZENIE.md`. W skrócie: wrzuć pliki do repozytorium na GitHubie, a potem w Render utwórz **Web Service** z tego repozytorium (Build Command `npm install`, Start Command `npm start`, plan Free).
 
+Żeby pokoje przetrwały uśpienie i restart serwera, załóż darmowy projekt Supabase, uruchom w nim `supabase.sql` i ustaw w Render zmienne `SUPABASE_URL` oraz `SUPABASE_SERVICE_KEY` (klucz secret lub service_role).
+
 ## Uruchomienie lokalne
 
 ```bash
@@ -20,7 +22,7 @@ npm install
 npm start
 ```
 
-Aplikacja działa pod adresem http://localhost:3000. Zmienna `PORT` zmienia port, a `DATA_FILE` plik z danymi (domyślnie `data/rooms.json`).
+Aplikacja działa pod adresem http://localhost:3000. Zmienna `PORT` zmienia port, a `DATA_FILE` plik z danymi (domyślnie `data/rooms.json`). Bez zmiennych Supabase dane są zapisywane lokalnie w plikach.
 
 ## Testy
 
@@ -30,7 +32,7 @@ npm test
 
 ## Architektura
 
-- `server.js`: Express + WebSocket (`ws`). Stan pokoi jest w pamięci i zapisywany do pliku JSON. Serwer wysyła każdemu uczestnikowi jego własny widok, więc treść i autorzy zakrytych karteczek nie trafiają do przeglądarki przed odkryciem. Pozycje kursorów są tylko przekazywane dalej, nie zapisywane.
+- `server.js`: Express + WebSocket (`ws`). Stan pokoi jest w pamięci, a zmiany są zapisywane co ok. 1,5 s (i przy zatrzymaniu serwera) przez `store.js`: do tabeli `retro_rooms` i prywatnego bucketu `retro-images` w Supabase albo, bez konfiguracji Supabase, do plików. Klucz Supabase zna tylko serwer. Serwer wysyła każdemu uczestnikowi jego własny widok, więc treść i autorzy zakrytych karteczek nie trafiają do przeglądarki przed odkryciem. Pozycje kursorów są tylko przekazywane dalej, nie zapisywane.
 - `public/`: frontend w czystym JS, bez kroku budowania.
 
 Ograniczenia: aplikacja działa jako jedna instancja. Uprawnienia prowadzącego są przypisane do przeglądarki, w której utworzono pokój. Pokoje nieużywane przez 90 dni są usuwane.
