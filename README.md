@@ -7,7 +7,13 @@ Tablica do retrospektyw zespołowych w czasie rzeczywistym, w stylu połączenia
 - Etapy: pisanie (cudze karteczki zakryte), odkrycie (widać autorów), głosowanie, dyskusja z rankingiem.
 - Kursory innych osób i przesuwanie karteczek widoczne na żywo.
 - Cofanie i przywracanie własnych zmian: Cmd + Z i Cmd + Shift + Z (na Windowsie Ctrl + Z i Ctrl + Y) albo strzałki na pasku narzędzi.
-- Sekcje z szablonu jako tło (prowadzący przesuwa je, zmienia rozmiar i nazwy), timer, lista akcji, kopiowanie podsumowania.
+- Sekcje z szablonu jako tło (prowadzący przesuwa je, zmienia rozmiar, nazwy i kolory), timer, lista akcji, kopiowanie podsumowania.
+- Gotowość do odkrycia: w etapie pisania każdy klika „Jestem gotowy/a”, a panel pokazuje, kto jeszcze pisze.
+- Emotki: naklejki na tablicy („😊 Emotka”) i reakcje pod karteczkami.
+- Muzyka w tle dla całego pokoju (Lo-fi, Spokojna, Energiczna), generowana w przeglądarce. Włącza ją prowadzący, głośność każdy ustawia u siebie.
+- Przekazanie prowadzenia innej osobie w pokoju.
+- Tryb jasny i ciemny.
+- Tablica rośnie sama, gdy karteczki trafiają blisko jej krawędzi; przycisk ⊞ przy powiększeniu dodaje miejsce od razu.
 
 ## Wdrożenie na Render.com
 

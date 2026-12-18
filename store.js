@@ -12,14 +12,36 @@ const TABLE = 'retro_rooms';
 const BUCKET = 'retro-images';
 const SAVE_DELAY_MS = 1500;
 
+// Accepts the project's API address and also the usual mistakes: the dashboard link,
+// a trailing slash or /rest/v1, missing https://, spaces around it.
+function normalizeUrl(u) {
+  u = (u || '').trim().replace(/^["']|["']$/g, '');
+  if (!u) return '';
+  const dash = /supabase\.com\/dashboard\/project\/([a-z0-9]+)/i.exec(u);
+  if (dash) return `https://${dash[1].toLowerCase()}.supabase.co`;
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u.replace(/\/(rest|storage)\/v1.*$/i, '').replace(/\/+$/, '');
+}
+
 function createStore({ dataFile, imgDir, supabaseUrl, supabaseKey }) {
+  supabaseUrl = normalizeUrl(supabaseUrl);
+  supabaseKey = (supabaseKey || '').trim();
   const remote = Boolean(supabaseUrl && supabaseKey);
   const base = remote ? supabaseUrl.replace(/\/+$/, '') : '';
   const authHeaders = remote
     ? { apikey: supabaseKey, ...(supabaseKey.startsWith('eyJ') ? { Authorization: `Bearer ${supabaseKey}` } : {}) }
     : {};
 
-  async function sb(method, url, { body, headers = {}, raw = false } = {}) {
+  async function sb(method, url, opts) {
+    try {
+      return await sbRaw(method, url, opts);
+    } catch (e) {
+      // "fetch failed" hides the real reason (wrong address, DNS, TLS) in e.cause
+      if (e.cause) e.message += ` (${e.cause.code || ''} ${e.cause.message || e.cause}; adres: ${base})`;
+      throw e;
+    }
+  }
+  async function sbRaw(method, url, { body, headers = {}, raw = false } = {}) {
     const res = await fetch(base + url, {
       method,
       headers: { ...authHeaders, ...(body !== undefined && !Buffer.isBuffer(body) ? { 'Content-Type': 'application/json' } : {}), ...headers },
@@ -29,7 +51,12 @@ function createStore({ dataFile, imgDir, supabaseUrl, supabaseKey }) {
     if (raw) return res;
     if (!res.ok) throw new Error(`Supabase ${method} ${url.split('?')[0]}: ${res.status} ${(await res.text()).slice(0, 300)}`);
     const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`pod adresem ${base} jest zwykła strona, a nie API Supabase. SUPABASE_URL ma wyglądać tak: https://<identyfikator-projektu>.supabase.co`);
+    }
   }
 
   // ---------- rooms ----------
@@ -182,4 +209,4 @@ function createStore({ dataFile, imgDir, supabaseUrl, supabaseKey }) {
   };
 }
 
-module.exports = { createStore };
+module.exports = { createStore, normalizeUrl };

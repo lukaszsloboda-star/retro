@@ -17,7 +17,12 @@ const store = createStore({
   supabaseKey: process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SECRET_KEY,
 });
 
-const BOARD = { w: 4000, h: 2600 };
+const BOARD = { w: 4000, h: 2600 }; // starting size; the board grows as people use its edges
+const BOARD_MAX = { w: 12000, h: 8000 };
+const STICKER = 84;
+const STICKERS = ['👍', '👎', '❤️', '🔥', '🎉', '😂', '😍', '🤔', '😮', '😢', '😡', '🙏', '👏', '💡', '⭐', '✅', '❌', '❓', '⚠️', '🚀', '🐛', '☕', '🍕', '🏆'];
+const REACTIONS = ['👍', '❤️', '😂', '🎉', '🤔', '😮', '👏', '🔥'];
+const MUSIC = ['lofi', 'calm', 'upbeat'];
 const AREA = { w: 2600, h: 1500 }; // where template sections are laid out
 const NOTE = { w: 200, h: 150 };
 const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
@@ -44,7 +49,17 @@ const isId = (v) => typeof v === 'string' && /^[\w-]{4,40}$/.test(v);
 const hex = (c, d) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
 
 const removeImages = (cards) => store.deleteImages(cards.filter((c) => c && c.imgKey).map((c) => c.imgKey));
-const cardSize = (c) => ({ w: c.kind === 'image' ? c.w : NOTE.w, h: c.kind === 'image' ? c.h : NOTE.h });
+const cardSize = (c) => (c.kind === 'image' ? { w: c.w, h: c.h } : c.kind === 'sticker' ? { w: STICKER, h: STICKER } : NOTE);
+const boardOf = (room) => {
+  if (!room.board) room.board = { ...BOARD };
+  return room.board;
+};
+// make the board bigger when something gets close to its right or bottom edge
+function growBoard(room, right, bottom) {
+  const b = boardOf(room);
+  if (right > b.w - 400) b.w = Math.min(BOARD_MAX.w, Math.ceil((right + 1200) / 500) * 500);
+  if (bottom > b.h - 400) b.h = Math.min(BOARD_MAX.h, Math.ceil((bottom + 900) / 500) * 500);
+}
 
 function zoneLayout(list) {
   const n = list.length;
@@ -54,19 +69,19 @@ function zoneLayout(list) {
   return list.map(([title, color], i) => ({ id: newId(4), title, color, x: x0 + i * (w + gap), y: y0, w, h: AREA.h - y0 - 60 }));
 }
 
-function cleanZone(z) {
+function cleanZone(z, B) {
   if (!z || typeof z !== 'object') return null;
   const title = clean(z.title, 60);
   if (!title) return null;
-  const x = Math.round(clamp(num(z.x, 60), 0, BOARD.w - 240));
-  const y = Math.round(clamp(num(z.y, 170), 0, BOARD.h - 200));
+  const x = Math.round(clamp(num(z.x, 60), 0, B.w - 240));
+  const y = Math.round(clamp(num(z.y, 170), 0, B.h - 200));
   return {
     id: isId(z.id) ? z.id : newId(4),
     title,
     color: hex(z.color, '#111111'),
     x, y,
-    w: Math.round(clamp(num(z.w, 600), 240, BOARD.w - x)),
-    h: Math.round(clamp(num(z.h, 600), 200, BOARD.h - y)),
+    w: Math.round(clamp(num(z.w, 600), 240, B.w - x)),
+    h: Math.round(clamp(num(z.h, 600), 200, B.h - y)),
   };
 }
 
@@ -77,7 +92,17 @@ const rooms = new Map();
 store.setRoomsSource(() => [...rooms.values()]);
 
 async function loadRooms() {
-  const list = await store.loadAll();
+  let list;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      list = await store.loadAll();
+      break;
+    } catch (e) {
+      if (attempt >= 3) throw e;
+      console.error(`Nie udało się wczytać pokoi (próba ${attempt}/3): ${e.message}`);
+      await new Promise((r) => setTimeout(r, attempt * 3000));
+    }
+  }
   for (const room of list) rooms.set(room.id, room);
   console.log(`Wczytano ${rooms.size} pokoi (${store.kind === 'supabase' ? 'Supabase' : DATA_FILE})`);
 }
@@ -92,6 +117,7 @@ function createRoom({ name, template, votesPerUser }) {
     phase: 'write',
     votesPerUser: clamp(parseInt(votesPerUser, 10) || 5, 1, 20),
     timerEndsAt: null,
+    board: { ...BOARD },
     zones: zoneLayout(TEMPLATES[template] || TEMPLATES['dobrze-poprawa-pomysly']),
     cards: [],
     actions: [],
@@ -148,7 +174,7 @@ const sockets = new Map();
 function participants(roomId) {
   const byUser = new Map();
   for (const ws of sockets.get(roomId) || []) {
-    if (!byUser.has(ws.userId)) byUser.set(ws.userId, { id: ws.userId, name: ws.userName, isOwner: ws.isOwner });
+    if (!byUser.has(ws.userId)) byUser.set(ws.userId, { id: ws.userId, name: ws.userName, isOwner: ws.isOwner, ready: !!(rooms.get(roomId)?.ready || {})[ws.userId] });
   }
   return [...byUser.values()];
 }
@@ -160,11 +186,11 @@ function viewFor(room, ws) {
   const showTotals = room.phase === 'discuss';
   const cards = room.cards.map((c) => {
     const mine = c.authorId === me;
-    const hidden = hide && !mine;
+    const hidden = hide && !mine && c.kind !== 'sticker';
     const size = cardSize(c);
     return {
       id: c.id,
-      kind: c.kind === 'image' ? 'image' : 'note',
+      kind: c.kind === 'image' || c.kind === 'sticker' ? c.kind : 'note',
       x: c.x, y: c.y, z: c.z, w: size.w, h: size.h,
       imgUrl: c.kind === 'image' && !hidden ? `/img/${room.id}/${c.imgKey}` : null,
       color: c.color,
@@ -173,6 +199,7 @@ function viewFor(room, ws) {
       mine,
       myVotes: c.votes[me] || 0,
       votes: showTotals ? Object.values(c.votes).reduce((a, b) => a + b, 0) : null,
+      reactions: hidden ? [] : Object.entries(c.reactions || {}).map(([e, who]) => ({ e, n: Object.keys(who).length, mine: !!who[me], names: Object.values(who) })).filter((r) => r.n),
       createdAt: c.createdAt,
     };
   });
@@ -184,6 +211,8 @@ function viewFor(room, ws) {
     votesUsed: room.cards.reduce((a, c) => a + (c.votes[me] || 0), 0),
     timerEndsAt: room.timerEndsAt,
     serverNow: Date.now(),
+    board: boardOf(room),
+    music: room.music || null,
     zones: room.zones,
     cards,
     actions: room.actions,
@@ -218,7 +247,10 @@ const handlers = {
     const taken = (cid) => findCard(room, cid) || (room.trash || []).some((c) => c.id === cid);
     const id = isId(m.cardId) && !taken(m.cardId) ? m.cardId : newId(6);
     let image = null;
-    if (m.kind === 'image') {
+    if (m.kind === 'sticker') {
+      if (!STICKERS.includes(m.emoji)) return sendError(ws, 'Nieznana emotka');
+      image = { kind: 'sticker', text: m.emoji, w: STICKER, h: STICKER };
+    } else if (m.kind === 'image') {
       const match = typeof m.img === 'string' && /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(m.img);
       if (!match) return sendError(ws, 'Nieobsługiwany format obrazka');
       const buf = Buffer.from(match[2], 'base64');
@@ -237,11 +269,11 @@ const handlers = {
       image = { kind: 'image', imgKey: key, mime: match[1], bytes: buf.length, ar, w, h: Math.max(30, Math.round(w * ar)) };
     }
     const size = image || NOTE;
-    room.cards.push({
-      ...(image || {}),
+    const B = boardOf(room);
+    const card = {
       id,
-      x: Math.round(clamp(num(m.x, 100), 0, BOARD.w - size.w)),
-      y: Math.round(clamp(num(m.y, 100), 0, BOARD.h - size.h)),
+      x: Math.round(clamp(num(m.x, 100), 0, B.w - size.w)),
+      y: Math.round(clamp(num(m.y, 100), 0, B.h - size.h)),
       z: Date.now(),
       color: COLORS.includes(m.color) ? m.color : COLORS[0],
       text: clean(m.text, LIMITS.text),
@@ -249,7 +281,11 @@ const handlers = {
       authorName: ws.userName,
       votes: {},
       createdAt: Date.now(),
-    });
+      ...(image || {}),
+    };
+    if (card.kind === 'sticker') { delete card.w; delete card.h; }
+    room.cards.push(card);
+    growBoard(room, card.x + size.w, card.y + size.h);
   },
   updateCard(room, ws, m) {
     const card = findCard(room, m.cardId);
@@ -259,16 +295,18 @@ const handlers = {
     if (moving) {
       if (room.phase === 'write' && card.authorId !== ws.userId) return sendError(ws, 'Do odkrycia możesz przesuwać tylko swoje karteczki');
       const size = cardSize(card);
-      card.x = Math.round(clamp(num(m.x, card.x), 0, BOARD.w - size.w));
-      card.y = Math.round(clamp(num(m.y, card.y), 0, BOARD.h - size.h));
+      const B = boardOf(room);
+      card.x = Math.round(clamp(num(m.x, card.x), 0, B.w - size.w));
+      card.y = Math.round(clamp(num(m.y, card.y), 0, B.h - size.h));
       card.z = Date.now();
+      growBoard(room, card.x + size.w, card.y + size.h);
     }
     if (editing) {
       if (!canEdit(ws, card)) return sendError(ws, 'Możesz zmieniać tylko swoje karteczki');
-      if (typeof m.text === 'string') card.text = clean(m.text, LIMITS.text);
+      if (typeof m.text === 'string' && card.kind !== 'sticker') card.text = clean(m.text, LIMITS.text);
       if (COLORS.includes(m.color)) card.color = m.color;
       if (card.kind === 'image' && typeof m.w === 'number') {
-        card.w = Math.round(clamp(m.w, 60, Math.min(1200, BOARD.w - card.x)));
+        card.w = Math.round(clamp(m.w, 60, Math.min(1200, boardOf(room).w - card.x)));
         card.h = Math.max(30, Math.round(card.w * card.ar));
       }
     }
@@ -294,7 +332,7 @@ const handlers = {
   vote(room, ws, m) {
     if (room.phase !== 'vote') return sendError(ws, 'Głosowanie nie jest teraz aktywne');
     const card = findCard(room, m.cardId);
-    if (!card) return;
+    if (!card || card.kind === 'sticker') return;
     const used = room.cards.reduce((a, c) => a + (c.votes[ws.userId] || 0), 0);
     const current = card.votes[ws.userId] || 0;
     if (m.delta === 1) {
@@ -304,6 +342,26 @@ const handlers = {
       if (current === 1) delete card.votes[ws.userId];
       else card.votes[ws.userId] = current - 1;
     }
+  },
+  react(room, ws, m) {
+    const card = findCard(room, m.cardId);
+    if (!card || card.kind === 'sticker' || !REACTIONS.includes(m.emoji)) return;
+    if (room.phase === 'write' && card.authorId !== ws.userId) return sendError(ws, 'Na zakryte karteczki można reagować po odkryciu');
+    card.reactions = card.reactions || {};
+    const who = (card.reactions[m.emoji] = card.reactions[m.emoji] || {});
+    if (who[ws.userId]) delete who[ws.userId];
+    else who[ws.userId] = ws.userName;
+    if (!Object.keys(who).length) delete card.reactions[m.emoji];
+  },
+  setReady(room, ws, m) {
+    room.ready = room.ready || {};
+    if (m.ready) room.ready[ws.userId] = true;
+    else delete room.ready[ws.userId];
+  },
+  growBoard(room, ws, m) {
+    const b = boardOf(room);
+    if (m.axis !== 'h') b.w = Math.min(BOARD_MAX.w, b.w + 1500);
+    if (m.axis !== 'w') b.h = Math.min(BOARD_MAX.h, b.h + 1000);
   },
   addAction(room, ws, m) {
     const text = clean(m.text, 500);
@@ -323,7 +381,21 @@ const handlers = {
   },
   // ----- facilitator only -----
   setPhase(room, ws, m) {
-    if (PHASES.includes(m.phase)) room.phase = m.phase;
+    if (!PHASES.includes(m.phase)) return;
+    if (m.phase !== room.phase) room.ready = {};
+    room.phase = m.phase;
+  },
+  setMusic(room, ws, m) {
+    room.music = MUSIC.includes(m.track) ? { track: m.track, startedAt: Date.now() } : null;
+  },
+  transferOwner(room, ws, m) {
+    const targets = [...(sockets.get(room.id) || [])].filter((s) => s.userId === m.userId);
+    if (!targets.length || m.userId === ws.userId) return sendError(ws, 'Ta osoba nie jest teraz w pokoju');
+    room.ownerToken = newId(18);
+    for (const s of sockets.get(room.id) || []) {
+      s.isOwner = s.userId === m.userId;
+      if (s.isOwner && s.readyState === s.OPEN) s.send(JSON.stringify({ type: 'owner', token: room.ownerToken }));
+    }
   },
   startTimer(room, ws, m) {
     room.timerEndsAt = Date.now() + clamp(parseInt(m.seconds, 10) || 0, 10, 3600) * 1000;
@@ -333,7 +405,8 @@ const handlers = {
   },
   setZones(room, ws, m) {
     if (!Array.isArray(m.zones)) return;
-    room.zones = m.zones.slice(0, LIMITS.zones).map(cleanZone).filter(Boolean);
+    room.zones = m.zones.slice(0, LIMITS.zones).map((z) => cleanZone(z, boardOf(room))).filter(Boolean);
+    for (const z of room.zones) growBoard(room, z.x + z.w, z.y + z.h);
   },
   deleteRoom(room) {
     rooms.delete(room.id);
@@ -344,7 +417,7 @@ const handlers = {
     }
   },
 };
-const OWNER_ONLY = new Set(['setPhase', 'startTimer', 'stopTimer', 'setZones', 'deleteRoom']);
+const OWNER_ONLY = new Set(['setPhase', 'startTimer', 'stopTimer', 'setZones', 'deleteRoom', 'setMusic', 'transferOwner']);
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;

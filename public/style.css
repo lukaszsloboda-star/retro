@@ -162,3 +162,63 @@ dialog h2{font-weight:800;font-stretch:112%;font-size:24px}
 .rank img{width:48px;height:36px;object-fit:cover;border-radius:3px;display:block}
 .dropmask{position:absolute;inset:0;z-index:60;display:grid;place-items:center;background:rgb(228 0 43/.08);border:3px dashed var(--red);font-weight:800;font-size:22px;color:var(--red);pointer-events:none}
 .uploading{opacity:.55}
+
+/* scrollbars: thin and quiet everywhere */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--grey) 45%,transparent) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--grey) 45%,transparent);border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+.sticky textarea{overflow:hidden;min-height:96px}
+.sticky.editing{cursor:move}
+.sticky .tx.ph{opacity:.5;font-size:14px;font-style:italic}
+.small{font-size:13px}
+
+/* popovers */
+.pop{position:absolute;z-index:400;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);border-radius:8px;padding:10px;box-shadow:0 10px 28px rgb(0 0 0/.22)}
+.music,.spwrap{position:relative}
+#music-pop{right:0;top:calc(100% + 6px);width:270px;display:grid;gap:10px}
+#music-pop:not([hidden]){display:grid}
+.poph{font-weight:800;font-size:14px;margin-bottom:6px}
+.tracks{display:flex;flex-wrap:wrap;gap:6px}
+.vol input{padding:0;border:0;accent-color:var(--red)}
+.chk{display:flex;gap:8px;align-items:center;font-weight:600}
+.chk input{width:18px;height:18px;accent-color:var(--red)}
+#music-btn.on{border-color:var(--red);color:var(--red)}
+.spick{left:0;top:calc(100% + 8px);display:grid;grid-template-columns:repeat(6,40px);gap:4px}
+.spick[hidden]{display:none}
+.rpick{position:fixed;display:flex;gap:2px;padding:6px;border-radius:24px}
+.rpick[hidden]{display:none}
+.emob{width:40px;height:40px;border:0;background:none;border-radius:8px;font-size:24px;cursor:pointer;line-height:1}
+.emob:hover{background:var(--soft);transform:scale(1.15)}
+
+/* stickers (emoji on the board) */
+.sticky.stk{width:84px;min-height:0;height:84px;padding:0;background:none;box-shadow:none;display:grid;place-items:center}
+.sticky.stk .emo{font-size:64px;line-height:1;filter:drop-shadow(0 3px 4px rgb(0 0 0/.25));pointer-events:none}
+.sticky.stk.sel{outline-offset:0;border-radius:12px}
+.sticky.stk.drag{transform:rotate(-6deg) scale(1.08)}
+
+/* reactions under a note */
+.rx{position:absolute;left:0;top:calc(100% + 4px);display:flex;flex-wrap:wrap;gap:4px;max-width:260px}
+.rp{height:26px;padding:0 8px;border-radius:13px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+.rp.mine{border-color:var(--red);background:var(--redsoft)}
+.rp.add{opacity:0;font-size:12px;color:var(--grey)}
+.sticky:hover .rp.add,.sticky.sel .rp.add,.rp.add:focus-visible{opacity:1}
+@media(hover:none){.rp.add{opacity:1}}
+
+/* section colour */
+.zcol i{display:block;width:16px;height:16px;border-radius:50%;margin:auto;border:2px solid var(--bg);box-shadow:0 0 0 1px var(--line)}
+.zpal{display:flex;gap:4px;background:var(--bg);border:1.5px solid var(--ink);border-radius:20px;padding:3px 5px}
+.zpal .sw{width:24px;height:24px}
+:root[data-theme=dark] .zt h2{color:color-mix(in srgb,var(--zc) 60%,#fff)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .zt h2{color:color-mix(in srgb,var(--zc) 60%,#fff)}}
+
+/* ready to reveal */
+.rlist{list-style:none;margin:10px 0 0;padding:0}
+.rlist li{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.rlist li span:nth-child(2){flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rlist li b{font-size:12px;color:var(--grey);font-weight:700}
+.rlist li.ok b{color:#1a7f37}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;display:inline-block}
+#ready-btn{margin-top:8px;width:100%}
+.picklist{display:grid;gap:6px}
+.picklist .btn{display:flex;align-items:center;gap:10px;justify-content:flex-start}

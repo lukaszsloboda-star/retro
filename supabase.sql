@@ -7,6 +7,8 @@ create table if not exists public.retro_rooms (
   updated_at timestamptz not null default now()
 );
 alter table public.retro_rooms enable row level security;
+-- potrzebne, gdy przy tworzeniu projektu odznaczono "Grant API access to new tables automatically"
+grant select, insert, update, delete on public.retro_rooms to service_role;
 
 -- Prywatny bucket na obrazki (max 1 MB na plik).
 insert into storage.buckets (id, name, public, file_size_limit)

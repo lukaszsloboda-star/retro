@@ -154,3 +154,73 @@ test('deleted cards can be restored by whoever deleted them', async () => {
   assert.equal(bob.state.cards.length, 1);
   anna.ws.close(); bob.ws.close();
 });
+
+test('ready, reactions, stickers, bigger board, music and handing over facilitation', async () => {
+  const r = await createRoom();
+  const anna = client(r.id, 'Anna', r.ownerToken);
+  const bob = client(r.id, 'Bob');
+  await Promise.all([anna.ready, bob.ready]);
+  await settle();
+  const ownerMsgs = [];
+  bob.ws.on('message', (d) => { const m = JSON.parse(d); if (m.type === 'owner') ownerMsgs.push(m.token); });
+
+  bob.send('setReady', { ready: true });
+  await settle();
+  assert.equal(anna.state.participants.find((p) => p.name === 'Bob').ready, true);
+
+  bob.send('addCard', { cardId: 'card-b-1', x: 100, y: 100, text: '' });
+  bob.send('addCard', { cardId: 'stk-b-1', kind: 'sticker', emoji: '🔥', x: 300, y: 300 });
+  bob.send('addCard', { cardId: 'stk-bad', kind: 'sticker', emoji: '<b>', x: 300, y: 300 });
+  await settle();
+  assert.equal(bob.state.cards.find((c) => c.id === 'card-b-1').text, '', 'empty note is kept');
+  const stk = anna.state.cards.find((c) => c.id === 'stk-b-1');
+  assert.equal(stk.text, '🔥', 'stickers are never hidden');
+  assert.equal(stk.w, 84);
+  assert.ok(!anna.state.cards.some((c) => c.id === 'stk-bad'));
+
+  anna.send('react', { cardId: 'card-b-1', emoji: '👍' });
+  await settle();
+  assert.match(anna.errors.at(-1), /po odkryciu/);
+  anna.send('setPhase', { phase: 'reveal' });
+  await settle();
+  assert.equal(anna.state.participants.find((p) => p.name === 'Bob').ready, false, 'ready resets with the phase');
+  anna.send('react', { cardId: 'card-b-1', emoji: '👍' });
+  bob.send('react', { cardId: 'card-b-1', emoji: '👍' });
+  await settle();
+  assert.deepEqual(bob.state.cards.find((c) => c.id === 'card-b-1').reactions.map((x) => [x.e, x.n, x.mine]), [['👍', 2, true]]);
+  bob.send('react', { cardId: 'card-b-1', emoji: '👍' });
+  await settle();
+  assert.equal(bob.state.cards.find((c) => c.id === 'card-b-1').reactions[0].n, 1, 'second click removes the reaction');
+
+  const w0 = anna.state.board.w;
+  bob.send('updateCard', { cardId: 'card-b-1', x: w0 - 210, y: 100 });
+  await settle();
+  assert.ok(anna.state.board.w > w0, 'board grows near its edge');
+  bob.send('growBoard', {});
+  await settle();
+  assert.ok(anna.state.board.h > 2600);
+
+  bob.send('setMusic', { track: 'lofi' });
+  await settle();
+  assert.equal(anna.state.music, null, 'only the facilitator plays music');
+  anna.send('setMusic', { track: 'lofi' });
+  await settle();
+  assert.equal(bob.state.music.track, 'lofi');
+
+  anna.send('transferOwner', { userId: 'Bob-user-id' });
+  await settle();
+  assert.equal(bob.state.isOwner, true);
+  assert.equal(anna.state.isOwner, false);
+  assert.equal(ownerMsgs.length, 1);
+  anna.send('setPhase', { phase: 'vote' });
+  await settle();
+  assert.equal(bob.state.phase, 'reveal', 'old facilitator lost control');
+  // the old link token no longer works, the new one does
+  const anna2 = client(r.id, 'Anna', r.ownerToken);
+  const bob2 = client(r.id, 'Bob', ownerMsgs[0]);
+  await Promise.all([anna2.ready, bob2.ready]);
+  await settle();
+  assert.equal(anna2.state.isOwner, false);
+  assert.equal(bob2.state.isOwner, true);
+  for (const c of [anna, bob, anna2, bob2]) c.ws.close();
+});

@@ -2,15 +2,18 @@
 {
 const $ = (s) => document.querySelector(s);
 const roomId = decodeURIComponent(location.pathname.split('/').pop());
-const BOARD = { w: 4000, h: 2600 };
+const BOARD = { w: 4000, h: 2600 }; // updated from the room: the board grows
 const AREA_W = 2600; // width of the template sections, used for the starting zoom
 const PAD = 1200; // empty space (screen px) around the board, so it can always be dragged around
 const NOTE_W = 200, NOTE_H = 150;
 const COLORS = ['#ffe066', '#ffb3c7', '#b9f0a8', '#a8d8ff', '#ffc38a', '#d4bfff'];
 const COLOR_NAMES = ['żółty', 'różowy', 'zielony', 'niebieski', 'pomarańczowy', 'fioletowy'];
-const ZONE_COLORS = ['#1a7f37', '#e4002b', '#1f5fbf', '#b26b00', '#6d3fc0'];
+const ZONE_COLORS = ['#1a7f37', '#e4002b', '#1f5fbf', '#b26b00', '#6d3fc0', '#0e7c86', '#c2185b', '#555555'];
+const STICKER = 84;
+const STICKERS = ['👍', '👎', '❤️', '🔥', '🎉', '😂', '😍', '🤔', '😮', '😢', '😡', '🙏', '👏', '💡', '⭐', '✅', '❌', '❓', '⚠️', '🚀', '🐛', '☕', '🍕', '🏆'];
+const REACTIONS = ['👍', '❤️', '😂', '🎉', '🤔', '😮', '👏', '🔥'];
 const PHASES = [
-  { id: 'write', label: 'Pisanie', hint: 'Kliknij dwa razy w tablicę albo „+ Karteczka”. Obrazek wklejasz Cmd + V albo przeciągasz plik. Cudze karteczki są zakryte do odkrycia.' },
+  { id: 'write', label: 'Pisanie', hint: 'Kliknij dwa razy w tablicę albo „+ Karteczka”. Obrazek wklejasz Cmd + V. Cudze karteczki są zakryte. Gdy skończysz, kliknij „Jestem gotowy/a” w panelu.' },
   { id: 'reveal', label: 'Odkrycie', hint: 'Wszystko widać, razem z autorami. Przeciągajcie karteczki, żeby pogrupować tematy.' },
   { id: 'vote', label: 'Głosowanie', hint: 'Głosuj przyciskami + i − na karteczkach. Wyniki zobaczycie w dyskusji.' },
   { id: 'discuss', label: 'Dyskusja', hint: 'Ranking tematów po prawej. Zapisujcie akcje.' },
@@ -46,7 +49,7 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; 
 // ---------- identity ----------
 let userId = store.get('retro:userId');
 if (!userId || !/^[\w-]{8,40}$/.test(userId)) { userId = rid(16); store.set('retro:userId', userId); }
-const ownerToken = store.get('retro:owner:' + roomId) || undefined;
+let ownerToken = store.get('retro:owner:' + roomId) || undefined;
 let userName = store.get('retro:name:' + roomId) || '';
 
 // ---------- connection ----------
@@ -58,6 +61,7 @@ function connect() {
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === 'state') { state = m.state; clockOffset = state.serverNow - Date.now(); render(); }
+    else if (m.type === 'owner') { ownerToken = m.token; store.set('retro:owner:' + roomId, m.token); toast('Jesteś teraz prowadzącym'); }
     else if (m.type === 'presence') onPresence(m);
     else if (m.type === 'deleted') showGone();
     else if (m.type === 'error') { if (m.message === 'Pokój nie istnieje') showGone(); else toast(m.message); }
@@ -160,14 +164,22 @@ function render() {
   if (firstState) { firstState = false; rememberRoom(); requestAnimationFrame(startView); }
   $('#rname').textContent = state.name;
   document.title = state.name + ' – Retro';
+  if (state.board && (state.board.w !== BOARD.w || state.board.h !== BOARD.h)) { BOARD.w = state.board.w; BOARD.h = state.board.h; applyScale(scale); }
+  if (!state.isOwner && ownerToken && state.participants.some((p) => p.isOwner)) {
+    // facilitation was handed to someone else: the old key no longer works
+    ownerToken = undefined; try { localStorage.removeItem('retro:owner:' + roomId); } catch {}
+  }
   $('#fac').hidden = !isFac();
   $('#ctrl').hidden = !isFac();
   $('#add-zone').hidden = $('#zsep').hidden = !isFac();
-  renderPhases(); renderZones(); renderNotes(); renderSide(); renderTimer(); renderPeople();
+  renderPhases(); renderZones(); renderNotes(); renderSide(); renderTimer(); renderPeople(); renderReady(); renderMusic();
+  $('#handover').hidden = !isFac();
 }
 
 function renderPeople() {
-  $('#people').replaceChildren(...state.participants.map((p) => el('span', { class: 'chip', style: `background:${hue(p.id)}`, title: p.isOwner ? 'Prowadzący' : '' }, p.id === state.me.id ? p.name + ' (Ty)' : p.name)));
+  const w = phase() === 'write';
+  $('#people').replaceChildren(...state.participants.map((p) => el('span', { class: 'chip', style: `background:${hue(p.id)}`, title: [p.isOwner ? 'Prowadzący' : '', w ? (p.ready ? 'Gotowy/a do odkrycia' : 'Jeszcze pisze') : ''].filter(Boolean).join(' · ') },
+    (w && p.ready ? '✓ ' : '') + (p.id === state.me.id ? p.name + ' (Ty)' : p.name) + (p.isOwner ? ' ★' : ''))));
   const ids = new Set(state.participants.map((p) => p.id));
   for (const [k, p] of peers) if (!ids.has(p.userId)) peers.delete(k);
 }
@@ -189,7 +201,7 @@ function setPhase(p) { selected = null; send('setPhase', { phase: p }); }
 // ---------- zoom & viewport ----------
 const vp = $('#vp');
 function applyScale(s, cx, cy) {
-  const old = scale; scale = clamp(s, 0.25, 2);
+  const old = scale; scale = clamp(s, 0.1, 2);
   const rect = vp.getBoundingClientRect();
   cx ??= rect.width / 2; cy ??= rect.height / 2;
   const bx = (vp.scrollLeft + cx - PAD) / old, by = (vp.scrollTop + cy - PAD) / old;
@@ -257,7 +269,7 @@ $('#add-note').onclick = () => {
 };
 function addNote(x, y) {
   if (!state) return;
-  const card = { id: rid(), x: Math.round(clamp(x, 0, BOARD.w - NOTE_W)), y: Math.round(clamp(y, 0, BOARD.h - NOTE_H)), z: Date.now(), color: pickColor, text: '', authorName: state.me.name, mine: true, myVotes: 0, votes: null, createdAt: Date.now() };
+  const card = { id: rid(), x: Math.round(clamp(x, 0, BOARD.w - NOTE_W)), y: Math.round(clamp(y, 0, BOARD.h - NOTE_H)), z: Date.now(), color: pickColor, text: '', authorName: state.me.name, mine: true, myVotes: 0, votes: null, reactions: [], createdAt: Date.now() };
   if (!send('addCard', { cardId: card.id, x: card.x, y: card.y, color: card.color, text: '' })) return;
   state.cards.push(card);
   editing = card.id; selected = card.id; newNotes.add(card.id);
@@ -265,11 +277,14 @@ function addNote(x, y) {
 }
 
 // ---------- zones ----------
+let zonePal = null; // section whose colour palette is open
 function renderZones() {
   const fac = isFac();
   $('#zones').replaceChildren(...state.zones.map((z) => {
     const zEl = el('div', { class: 'zone' + (fac ? ' fac' : ''), style: `left:${num(z.x, 0)}px;top:${num(z.y, 0)}px;width:${num(z.w, 600)}px;height:${num(z.h, 600)}px;--zc:${hex(z.color)}` },
       el('div', { class: 'zt' }, el('h2', {}, clip(z.title, 60)),
+        fac ? el('button', { class: 'ib zcol', type: 'button', 'aria-label': 'Kolor sekcji', title: 'Kolor sekcji', 'aria-expanded': String(zonePal === z.id), onclick: () => { zonePal = zonePal === z.id ? null : z.id; renderZones(); } }, el('i', { style: `background:${hex(z.color)}` })) : null,
+        fac && zonePal === z.id ? el('span', { class: 'zpal' }, ...ZONE_COLORS.map((col) => el('button', { class: 'sw' + (col === z.color ? ' on' : ''), type: 'button', style: `background:${col}`, 'aria-label': 'Kolor ' + col, onclick: () => { zonePal = null; saveZones(state.zones.map((x) => (x.id === z.id ? { ...x, color: col } : x))); } }))) : null,
         fac ? el('button', { class: 'ib', type: 'button', 'aria-label': 'Zmień nazwę sekcji', onclick: () => renameZone(z.id) }, '✎') : null,
         fac ? el('button', { class: 'ib', type: 'button', 'aria-label': 'Usuń sekcję', onclick: () => deleteZone(z.id) }, '✕') : null),
       fac ? el('div', { class: 'zrs', title: 'Zmień rozmiar' }) : null);
@@ -282,7 +297,7 @@ function renderZones() {
 }
 function dragZone(handle, z, calc, zEl) {
   handle.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button,.zpal')) return;
     e.preventDefault(); e.stopPropagation();
     const start = toBoard(e), o = { x: num(z.x, 0), y: num(z.y, 0), w: num(z.w, 600), h: num(z.h, 600) };
     let patch = null;
@@ -343,14 +358,14 @@ const newNotes = new Set(); // notes created and still being written for the fir
 const noteEls = new Map();
 let dragging = null;
 const findCard = (id) => state.cards.find((c) => c.id === id);
-const sizeOf = (c) => (c.kind === 'image' ? { w: num(c.w, 320), h: num(c.h, 240) } : { w: NOTE_W, h: NOTE_H });
+const sizeOf = (c) => (c.kind === 'image' ? { w: num(c.w, 320), h: num(c.h, 240) } : c.kind === 'sticker' ? { w: STICKER, h: STICKER } : { w: NOTE_W, h: NOTE_H });
 const canEdit = (c) => c.mine || isFac();
 const canMove = (c) => (phase() === 'write' ? c.mine : true);
 
 function renderNotes() {
   if (!state) return;
   const list = [...state.cards].sort((a, b) => num(a.z, a.createdAt) - num(b.z, b.createdAt));
-  const ph = phase(), used = state.votesUsed;
+  const ph = phase(), noVotesLeft = state.votesUsed >= state.votesPerUser;
   const peerDrag = {};
   for (const p of peers.values()) if (p.drag?.id) peerDrag[p.drag.id] = p.drag;
   const box = $('#notes'), ids = new Set(list.map((c) => c.id));
@@ -361,22 +376,33 @@ function renderNotes() {
     if (!n) { n = el('div', { class: 'sticky' }); n.dataset.id = c.id; bindNote(n); noteEls.set(c.id, n); }
     if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null);
     const hidden = c.text === null;
+    const isImg = c.kind === 'image', isStk = c.kind === 'sticker';
     if (!(dragging && dragging.id === c.id)) {
       const pd = peerDrag[c.id];
       n.style.left = num(pd?.x, c.x) + 'px'; n.style.top = num(pd?.y, c.y) + 'px';
     }
     n.style.setProperty('--nc', hex(c.color, COLORS[0]));
-    const isImg = c.kind === 'image';
     n.classList.toggle('image', isImg);
+    n.classList.toggle('stk', isStk);
     n.classList.toggle('hid', hidden);
+    n.classList.toggle('editing', editing === c.id);
     if (isImg) { const sz = sizeOf(c); n.style.width = sz.w + 'px'; n.style.height = sz.h + 'px'; }
     else { n.style.width = ''; n.style.height = ''; }
     n.style.zIndex = String(i + 1 + (selected === c.id ? 10000 : 0));
     n.classList.toggle('mov', canMove(c));
     n.classList.toggle('sel', selected === c.id && !hidden);
+    n.title = isStk ? 'Emotka od: ' + (c.mine ? 'Ciebie' : clip(c.authorName, 40) || 'kogoś') : '';
     if (editing === c.id && n.querySelector('textarea')) return; // keep the field being typed in
+    // rebuild the inside only when something visible changed: rebuilding on every cursor move
+    // swapped buttons under the mouse and lost clicks (votes)
+    const sig = JSON.stringify([c.text, c.kind, c.imgUrl, c.authorName, c.mine, c.myVotes, c.votes, c.color, c.reactions, ph, noVotesLeft, canEdit(c), editing === c.id]);
+    if (n._sig === sig) return;
+    n._sig = sig;
     const kids = [];
-    if (hidden && isImg) {
+    if (isStk) {
+      kids.push(el('span', { class: 'emo' }, c.text));
+      if (canEdit(c)) kids.push(el('div', { class: 'nt' }, el('button', { class: 'ib', type: 'button', 'aria-label': 'Usuń emotkę', title: 'Usuń', onclick: () => deleteCard(c.id) }, '✕')));
+    } else if (hidden && isImg) {
       kids.push(el('div', { class: 'lock' }, 'Zakryty obrazek'));
     } else if (hidden) {
       kids.push(el('div', { class: 'bars' }, el('i', { style: 'width:90%' }), el('i', { style: 'width:70%' }), el('i', { style: 'width:40%' })), el('div', { class: 'lock' }, 'Zakryta do odkrycia'));
@@ -384,30 +410,38 @@ function renderNotes() {
       if (isImg) {
         kids.push(c.imgUrl ? el('img', { src: c.imgUrl, alt: 'Obrazek dodany przez ' + (c.mine ? 'Ciebie' : clip(c.authorName, 40) || 'kogoś'), draggable: 'false' }) : el('div', { class: 'lock' }, 'Wysyłanie…'));
       } else if (editing === c.id) {
-        const ta = el('textarea', { maxlength: 1000, 'aria-label': 'Treść karteczki', placeholder: 'Napisz coś…' });
+        const ta = el('textarea', { maxlength: 1000, 'aria-label': 'Treść karteczki', placeholder: 'Napisz coś… (pustą karteczkę możesz od razu przesunąć)' });
         ta.value = c.text || '';
-        ta.addEventListener('pointerdown', (e) => e.stopPropagation());
+        const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+        ta.addEventListener('input', grow);
+        // an empty note can be dragged straight away; with text, dragging selects text
+        ta.addEventListener('pointerdown', (e) => { if (ta.value.trim()) e.stopPropagation(); });
         ta.addEventListener('keydown', (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finishEdit(); } });
-        ta.addEventListener('blur', () => setTimeout(() => { if (editing === c.id) finishEdit(); }, 0));
+        ta.addEventListener('blur', () => setTimeout(() => { if (editing === c.id && document.activeElement !== ta) finishEdit(); }, 0));
         kids.push(ta);
-        requestAnimationFrame(() => { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); });
+        requestAnimationFrame(() => { grow(); ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); });
+      } else if (!c.text) {
+        kids.push(el('div', { class: 'tx ph' }, canEdit(c) ? 'Pusta karteczka. Kliknij dwa razy, żeby pisać.' : 'Pusta karteczka'));
       } else {
         kids.push(el('div', { class: 'tx' }, clip(c.text, 1000)));
       }
       kids.push(el('div', { class: 'who' }, c.mine ? 'Ty' : clip(c.authorName, 40) || 'Ktoś'));
       if (ph === 'vote') {
         kids.push(el('div', { class: 'vb' },
-          el('button', { type: 'button', 'aria-label': 'Cofnij głos', disabled: !c.myVotes, onclick: () => send('vote', { cardId: c.id, delta: -1 }) }, '−'),
+          el('button', { type: 'button', 'aria-label': 'Cofnij głos', disabled: !c.myVotes, onclick: () => vote(c.id, -1) }, '−'),
           el('span', {}, String(c.myVotes)),
-          el('button', { type: 'button', 'aria-label': 'Oddaj głos', disabled: used >= state.votesPerUser, onclick: () => send('vote', { cardId: c.id, delta: 1 }) }, '+')));
+          el('button', { type: 'button', 'aria-label': 'Oddaj głos', disabled: noVotesLeft, onclick: () => vote(c.id, 1) }, '+')));
       } else if (ph === 'discuss') {
         const v = c.votes || 0;
         kids.push(el('div', { class: 'badge' + (v ? '' : ' z'), title: v + ' ' + plural(v) }, String(v)));
       }
+      kids.push(el('div', { class: 'rx' },
+        ...(c.reactions || []).map((r) => el('button', { class: 'rp' + (r.mine ? ' mine' : ''), type: 'button', title: r.names.map((x) => clip(x, 40)).join(', '), onclick: () => send('react', { cardId: c.id, emoji: r.e }) }, r.e + ' ' + r.n)),
+        el('button', { class: 'rp add', type: 'button', 'aria-label': 'Dodaj reakcję', title: 'Dodaj reakcję', onclick: (e) => openReact(c.id, e.currentTarget) }, '☺+')));
       if (canEdit(c)) {
         kids.push(el('div', { class: 'nt' },
           ...(isImg ? [] : COLORS.map((col, k) => el('button', { class: 'sw' + (col === c.color ? ' on' : ''), type: 'button', style: `background:${col}`, 'aria-label': 'Kolor ' + COLOR_NAMES[k], onclick: () => updateCard(c.id, { color: col }) }))),
-          isImg ? null : el('button', { class: 'ib', type: 'button', 'aria-label': 'Edytuj', title: 'Edytuj', onclick: () => { editing = c.id; renderNotes(); } }, '✎'),
+          isImg ? null : el('button', { class: 'ib', type: 'button', 'aria-label': 'Edytuj', title: 'Edytuj', onclick: () => { editing = c.id; selected = c.id; renderNotes(); } }, '✎'),
           el('button', { class: 'ib', type: 'button', 'aria-label': 'Usuń', title: 'Usuń', onclick: async () => { if (await ask('Usunąć tę karteczkę?')) deleteCard(c.id); } }, '✕')));
       }
     }
@@ -415,6 +449,48 @@ function renderNotes() {
     n.replaceChildren(...kids);
     n.querySelectorAll('button').forEach((b) => b.addEventListener('pointerdown', (e) => e.stopPropagation()));
   });
+}
+
+// votes show up at once; the server's answer then confirms or corrects them
+function vote(cid, delta) {
+  const c = findCard(cid); if (!c || phase() !== 'vote') return;
+  if (delta > 0 && state.votesUsed >= state.votesPerUser) return toast('Wykorzystałeś(-aś) wszystkie głosy');
+  if (delta < 0 && !c.myVotes) return;
+  if (!send('vote', { cardId: cid, delta })) return;
+  c.myVotes += delta; state.votesUsed += delta;
+  renderNotes(); renderPhases();
+}
+
+// ---------- reactions & stickers ----------
+let reactFor = null;
+function openReact(cid, anchor) {
+  const pop = $('#react-pop');
+  if (reactFor === cid && !pop.hidden) { closePops(); return; }
+  closePops();
+  reactFor = cid;
+  pop.replaceChildren(...REACTIONS.map((e) => el('button', { type: 'button', class: 'emob', 'aria-label': 'Reakcja ' + e, onclick: () => { send('react', { cardId: cid, emoji: e }); closePops(); } }, e)));
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.min(r.left, innerWidth - 300) + 'px'; pop.style.top = r.bottom + 6 + 'px';
+  pop.hidden = false;
+}
+function closePops() {
+  reactFor = null;
+  $('#react-pop').hidden = true; $('#sticker-pop').hidden = true; $('#music-pop').hidden = true;
+  $('#music-btn').setAttribute('aria-expanded', 'false');
+}
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop,#add-sticker,#music-btn,.rp.add')) closePops(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
+
+$('#sticker-pop').replaceChildren(...STICKERS.map((e) => el('button', { type: 'button', class: 'emob', 'aria-label': 'Naklej ' + e, onclick: () => { addSticker(e); closePops(); } }, e)));
+$('#add-sticker').onclick = () => { const p = $('#sticker-pop'), open = p.hidden; closePops(); p.hidden = !open; };
+function addSticker(emoji) {
+  if (!state) return;
+  const c = viewCenter();
+  const card = { id: rid(), kind: 'sticker', x: Math.round(clamp(c.x - STICKER / 2 + (Math.random() * 120 - 60), 0, BOARD.w - STICKER)), y: Math.round(clamp(c.y - STICKER / 2 + (Math.random() * 80 - 40), 0, BOARD.h - STICKER)), z: Date.now(), color: COLORS[0], text: emoji, authorName: state.me.name, mine: true, myVotes: 0, votes: null, reactions: [], createdAt: Date.now() };
+  if (!send('addCard', { cardId: card.id, kind: 'sticker', emoji, x: card.x, y: card.y })) return;
+  state.cards.push(card);
+  recordAdd(card.id, 'dodanie emotki');
+  renderNotes();
 }
 
 function bindNote(n) {
@@ -449,8 +525,9 @@ function bindNote(n) {
   n.addEventListener('pointerup', up); n.addEventListener('pointercancel', up);
   n.addEventListener('dblclick', (e) => {
     e.stopPropagation();
+    if (e.target.closest('button,textarea')) return; // fast clicks on + or − are not a double click on the note
     const c = findCard(n.dataset.id);
-    if (!c || c.text === null || c.kind === 'image' || !canEdit(c)) return;
+    if (!c || c.text === null || c.kind === 'image' || c.kind === 'sticker' || !canEdit(c)) return;
     editing = c.id; selected = c.id; renderNotes();
   });
 }
@@ -494,9 +571,9 @@ function finishEdit() {
   const c = findCard(cid); if (!c) return;
   const text = clip(ta ? ta.value : c.text, 1000);
   const isNew = newNotes.delete(cid);
-  if (!text) deleteCard(cid, !isNew);
-  else if (isNew) { updateCard(cid, { text }, false); recordAdd(cid, 'dodanie karteczki'); }
-  else if (text !== c.text) updateCard(cid, { text });
+  // an empty note stays on the board, so it can be moved and written later
+  if (isNew) { if (text) updateCard(cid, { text }, false); recordAdd(cid, 'dodanie karteczki'); renderNotes(); }
+  else if (text !== (c.text || '')) updateCard(cid, { text });
   else renderNotes();
 }
 document.addEventListener('keydown', (e) => {
@@ -620,7 +697,7 @@ function renderSide() {
   const ph = phase();
   $('#rank-box').hidden = ph !== 'discuss';
   if (ph === 'discuss') {
-    const top = state.cards.filter((c) => c.text || c.imgUrl).sort((a, b) => (b.votes || 0) - (a.votes || 0)).slice(0, 10);
+    const top = state.cards.filter((c) => c.kind !== 'sticker' && (c.text || c.imgUrl)).sort((a, b) => (b.votes || 0) - (a.votes || 0)).slice(0, 10);
     $('#rank').replaceChildren(...(top.length ? top.map((c) => el('li', { onclick: () => focusNote(c), title: 'Pokaż na tablicy' },
       el('b', {}, String(c.votes || 0)), el('span', {}, c.kind === 'image' ? el('img', { src: c.imgUrl, alt: 'Obrazek' }) : clip(c.text, 200), el('small', {}, c.mine ? 'Ty' : clip(c.authorName, 40))))) : [el('li', { class: 'empty' }, 'Brak karteczek.')]));
   }
@@ -670,7 +747,7 @@ $('#share-btn').onclick = async () => {
 };
 
 function summary() {
-  const zs = state.zones, list = state.cards.filter((c) => c.text || c.imgUrl);
+  const zs = state.zones, list = state.cards.filter((c) => c.kind !== 'sticker' && (c.text || c.imgUrl));
   const inZone = (c, z) => { const s = sizeOf(c), cx = c.x + s.w / 2, cy = c.y + s.h / 2; return cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h; };
   const groups = zs.map((z) => ({ title: z.title, cards: list.filter((c) => inZone(c, z)) }));
   const rest = list.filter((c) => !zs.some((z) => inZone(c, z)));
@@ -693,6 +770,70 @@ $('#copy-btn').onclick = async () => {
   try { await navigator.clipboard.writeText(summary()); toast('Podsumowanie skopiowane do schowka'); }
   catch { await editText('Skopiuj podsumowanie', summary()); }
 };
+
+// ---------- ready to reveal ----------
+let allReadyShown = false;
+function renderReady() {
+  const box = $('#ready-box');
+  box.hidden = phase() !== 'write';
+  if (box.hidden) { allReadyShown = false; return; }
+  const ps = state.participants, done = ps.filter((p) => p.ready).length;
+  const me = ps.find((p) => p.id === state.me.id);
+  $('#ready-count').textContent = `${done} z ${ps.length} ${ps.length === 1 ? 'osoby' : 'osób'} gotowych`;
+  $('#ready-btn').textContent = me?.ready ? 'Jednak jeszcze piszę' : '✓ Jestem gotowy/a';
+  $('#ready-btn').classList.toggle('red', !me?.ready);
+  $('#ready-list').replaceChildren(...[...ps].sort((a, b) => b.ready - a.ready).map((p) => el('li', { class: p.ready ? 'ok' : '' },
+    el('span', { class: 'dot', style: `background:${hue(p.id)}` }), el('span', {}, p.id === state.me.id ? p.name + ' (Ty)' : p.name), el('b', {}, p.ready ? '✓ gotowy/a' : 'pisze…'))));
+  const all = ps.length > 0 && done === ps.length;
+  if (all && !allReadyShown && isFac() && ps.length > 1) toast('Wszyscy są gotowi. Możesz odkryć karteczki.');
+  allReadyShown = all;
+}
+$('#ready-btn').onclick = () => { const me = state?.participants.find((p) => p.id === state.me.id); send('setReady', { ready: !me?.ready }); };
+
+// ---------- hand over facilitation ----------
+$('#handover').onclick = () => {
+  const others = state.participants.filter((p) => p.id !== state.me.id);
+  const d = $('#pick-dlg');
+  $('#pick-h').textContent = 'Przekaż prowadzenie';
+  $('#pick-p').textContent = others.length ? 'Wybrana osoba przejmie sterowanie etapami, timerem, muzyką i sekcjami. Ty zostaniesz zwykłym uczestnikiem.' : 'W pokoju nie ma teraz nikogo innego.';
+  $('#pick-list').replaceChildren(...others.map((p) => el('button', { class: 'btn', type: 'button', onclick: () => { d.close(); send('transferOwner', { userId: p.id }); toast('Prowadzenie przekazane: ' + clip(p.name, 40)); } },
+    el('span', { class: 'dot', style: `background:${hue(p.id)}` }), clip(p.name, 40))));
+  $('#pick-no').onclick = () => d.close();
+  d.showModal();
+};
+
+// ---------- bigger board ----------
+$('#grow').onclick = () => {
+  if (BOARD.w >= 12000 && BOARD.h >= 8000) return toast('Tablica ma już największy możliwy rozmiar');
+  if (send('growBoard', {})) toast('Tablica powiększona: więcej miejsca w prawo i w dół');
+};
+
+// ---------- music ----------
+const M = window.RetroMusic;
+try {
+  const v = Number(store.get('retro:vol')); if (store.get('retro:vol') !== null && Number.isFinite(v)) M.setVolume(v / 100);
+  M.setMuted(store.get('retro:mute') === '1');
+} catch {}
+$('#music-vol').value = Math.round(M.volume * 100);
+$('#music-mute').checked = M.muted;
+$('#music-vol').addEventListener('input', (e) => { M.setVolume(e.target.value / 100); store.set('retro:vol', e.target.value); });
+$('#music-mute').addEventListener('change', (e) => { M.setMuted(e.target.checked); store.set('retro:mute', e.target.checked ? '1' : '0'); });
+$('#music-btn').onclick = () => { const p = $('#music-pop'), open = p.hidden; closePops(); p.hidden = !open; $('#music-btn').setAttribute('aria-expanded', String(open)); M.unlock(); };
+$('#unmute').onclick = async () => { await M.unlock(); renderMusic(); };
+// any click on the page allows sound
+document.addEventListener('pointerdown', () => { if (state?.music && M.blocked) Promise.resolve(M.unlock()).then(renderMusic); }, true);
+function renderMusic() {
+  const mu = state?.music;
+  const fac = isFac();
+  $('#music-fac').hidden = !fac;
+  $('#tracks').replaceChildren(...Object.entries(M.TRACKS).map(([id, t]) => el('button', { class: 'btn sm' + (mu?.track === id ? ' red' : ''), type: 'button', onclick: () => send('setMusic', { track: id }) }, t.name)),
+    el('button', { class: 'btn sm', type: 'button', disabled: !mu, onclick: () => send('setMusic', { track: null }) }, 'Wyłącz'));
+  $('#music-name').textContent = mu ? M.TRACKS[mu.track]?.name || 'Muzyka' : 'Muzyka';
+  $('#music-btn').classList.toggle('on', !!mu);
+  $('#music-info').textContent = mu ? 'Gra dla wszystkich w pokoju. Głośność ustawiasz tylko u siebie.' : fac ? '' : 'Muzykę włącza prowadzący.';
+  if (mu) M.play(mu.track, mu.startedAt - clockOffset); else M.stop();
+  $('#unmute').hidden = !(mu && M.blocked && !M.muted);
+}
 
 // ---------- start ----------
 (async () => {
